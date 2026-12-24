@@ -33,6 +33,11 @@ one scanline at a time, so it does not allocate a physical framebuffer.
 The VS Code task uses the dedicated `build/doom-pico2w-ep0172` directory so it
 cannot accidentally reuse an RP2040 configuration.
 
+The Pico 2 EP-0172 backend programs `FRMCTR1` for an approximately 34.5 Hz
+panel refresh. Hardware testing found this smoother and less prone to tearing
+than the controller default. A 30 FPS software-pacing experiment reduced
+smoothness without eliminating tearing, so no software frame delay is used.
+
 ## Install and debug
 
 With the second Pico configured as a CMSIS-DAP debug probe and connected over

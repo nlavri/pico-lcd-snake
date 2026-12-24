@@ -12,6 +12,10 @@
 
 #include "shared.h"
 
+#ifndef DOOM_EP0172_PANEL_RATE_CONTROL
+#define DOOM_EP0172_PANEL_RATE_CONTROL 0
+#endif
+
 enum {
     LCD_WIDTH = 480,
     LCD_HEIGHT = 320,
@@ -197,6 +201,14 @@ static void lcd_initialize(void)
     const uint8_t interface_control = 0x80;
     const uint8_t inversion_control = 0x00;
     const uint8_t display_function[] = {0x80, 0x02, 0x3b};
+#if DOOM_EP0172_PANEL_RATE_CONTROL
+    // With VFP=2 and VBP=0x3b below, FRS=4, DIVA=0 and RTNA=0x10
+    // select approximately 34.5 Hz:
+    // 10^7 / ((168 + 16 + 32 * (15 - 4)) * (480 + 2 + 59)).
+    // This gives the 400x250 RGB565 transfer about 29 ms per panel scan
+    // instead of racing an uncontrolled/default refresh rate.
+    const uint8_t frame_rate_control[] = {0x40, 0x10};
+#endif
     const uint8_t entry_mode = 0xc6;
     const uint8_t lock_1 = 0x69;
     const uint8_t lock_2 = 0x3c;
@@ -208,6 +220,9 @@ static void lcd_initialize(void)
     lcd_command(0xb0, &interface_control, 1);
     lcd_command(0xb4, &inversion_control, 1);
     lcd_command(0xb6, display_function, sizeof(display_function));
+#if DOOM_EP0172_PANEL_RATE_CONTROL
+    lcd_command(0xb1, frame_rate_control, sizeof(frame_rate_control));
+#endif
     lcd_command(0xb7, &entry_mode, 1);
     lcd_command(0xf0, &lock_1, 1);
     lcd_command(0xf0, &lock_2, 1);
