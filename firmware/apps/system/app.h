@@ -70,6 +70,8 @@ typedef struct AppContext
     uint32_t available_capabilities;
     uint16_t display_width;
     uint16_t display_height;
+    int16_t stick_x, stick_y;
+    bool analog_stick;
 
     float (*read_temperature_c)(void);
     const NetworkServiceApi *network;

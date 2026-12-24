@@ -7,8 +7,8 @@
 
 #include "app.h"
 
-#define APP_STATE_POOL_SIZE 4096
-#define APP_MANAGER_MAX_APPLICATIONS 8
+#define APP_STATE_POOL_SIZE 12288
+#define APP_MANAGER_MAX_APPLICATIONS 10
 
 typedef union AppStatePool
 {

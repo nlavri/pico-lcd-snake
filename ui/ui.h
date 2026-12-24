@@ -69,6 +69,7 @@ void ui_text_input_init(
     size_t maximum_length,
     bool masked);
 void ui_text_input_clear(UiTextInput *input);
+void ui_pin_input_init(UiTextInput *input, size_t digits);
 UiTextInputResult ui_text_input_handle_event(
     UiTextInput *input,
     const InputEvent *event);

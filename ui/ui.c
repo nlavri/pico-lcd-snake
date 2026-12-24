@@ -263,10 +263,19 @@ static const UiKeyboardKey symbol_keys[] = {
     ACTION_KEY(UI_KEY_ENTER, 4, 8, 2),
 };
 
+static const UiKeyboardKey pin_keys[] = {
+    CHARACTER_KEY('1', 0, 0), CHARACTER_KEY('2', 0, 1), CHARACTER_KEY('3', 0, 2),
+    CHARACTER_KEY('4', 1, 0), CHARACTER_KEY('5', 1, 1), CHARACTER_KEY('6', 1, 2),
+    CHARACTER_KEY('7', 2, 0), CHARACTER_KEY('8', 2, 1), CHARACTER_KEY('9', 2, 2),
+    ACTION_KEY(UI_KEY_BACKSPACE, 3, 0, 1), CHARACTER_KEY('0', 3, 1),
+    ACTION_KEY(UI_KEY_ENTER, 3, 2, 1),
+};
+
 enum
 {
     UI_KEYBOARD_MAIN,
     UI_KEYBOARD_SYMBOLS,
+    UI_KEYBOARD_PIN,
     UI_KEYBOARD_INITIAL_KEY = 10,
 };
 
@@ -274,6 +283,11 @@ static const UiKeyboardKey *keyboard_keys(
     const UiTextInput *input,
     size_t *count)
 {
+    if (input->keyboard_page == UI_KEYBOARD_PIN)
+    {
+        *count = sizeof(pin_keys) / sizeof(pin_keys[0]);
+        return pin_keys;
+    }
     if (input->keyboard_page == UI_KEYBOARD_SYMBOLS)
     {
         *count = sizeof(symbol_keys) / sizeof(symbol_keys[0]);
@@ -304,8 +318,20 @@ void ui_text_input_init(
     };
 }
 
+void ui_pin_input_init(UiTextInput *input, size_t digits)
+{
+    ui_text_input_init(input, digits, false);
+    input->keyboard_page = UI_KEYBOARD_PIN;
+    input->selected_key = 0;
+}
+
 void ui_text_input_clear(UiTextInput *input)
 {
+    if (input->keyboard_page == UI_KEYBOARD_PIN)
+    {
+        ui_pin_input_init(input, input->maximum_length);
+        return;
+    }
     memset(input->value, 0, sizeof(input->value));
     input->length = 0;
     input->keyboard_page = UI_KEYBOARD_MAIN;
@@ -452,8 +478,9 @@ static UiTextInputResult activate_key(UiTextInput *input)
     return UI_TEXT_INPUT_UNCHANGED;
 }
 
-static uint16_t keyboard_cell_width(uint16_t surface_width)
+static uint16_t keyboard_cell_width(const UiTextInput *input, uint16_t surface_width)
 {
+    if (input->keyboard_page == UI_KEYBOARD_PIN) return (surface_width - 8) / 3;
     return surface_width >= 400
         ? (uint16_t)((surface_width - 8) / 10)
         : 23;
@@ -472,7 +499,7 @@ UiTextInputResult ui_text_input_handle_touch(
     uint16_t surface_height,
     uint16_t keyboard_y)
 {
-    const uint16_t cell_width = keyboard_cell_width(surface_width);
+    const uint16_t cell_width = keyboard_cell_width(input, surface_width);
     const uint16_t row_height = keyboard_row_height(surface_height);
     size_t count;
     const UiKeyboardKey *keys = keyboard_keys(input, &count);
@@ -759,7 +786,7 @@ void ui_draw_virtual_keyboard(
 {
     size_t count;
     const UiKeyboardKey *keys = keyboard_keys(input, &count);
-    const uint16_t cell_width = keyboard_cell_width(surface->width);
+    const uint16_t cell_width = keyboard_cell_width(input, surface->width);
     const uint16_t row_height = keyboard_row_height(surface->height);
     for (size_t i = 0; i < count; i++)
     {

@@ -74,5 +74,8 @@ PlatformInputState platform_input_read(void)
         .touch = touch,
         .touch_x = touch_x,
         .touch_y = touch_y,
+        .stick_x = (int)x - 2048,
+        .stick_y = 2048 - (int)y,
+        .analog_stick = true,
     };
 }

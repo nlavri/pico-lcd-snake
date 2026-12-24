@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "app_manager.h"
 
@@ -39,6 +40,14 @@ static AppResult launcher_handle_event(void *state, const InputEvent *event)
     else if (event->button == INPUT_B)
     {
         launcher->context->request_restart(launcher->context->manager, 0);
+    }
+    else if (event->button == INPUT_LEFT)
+    {
+        launcher->context->request_launch(launcher->context->manager, 1);
+    }
+    else if (event->button == INPUT_RIGHT)
+    {
+        launcher->context->request_launch(launcher->context->manager, 2);
     }
     return APP_RESULT_CONTINUE;
 }
@@ -91,6 +100,20 @@ static const Application test_app = {
     .stop = test_app_stop,
 };
 
+static const Application transient_app_a = {
+    .name = "Transient A",
+    .required_capabilities = APP_CAP_DISPLAY | APP_CAP_INPUT,
+    .state_size = sizeof(TestState),
+    .state_policy = APP_STATE_TRANSIENT,
+};
+
+static const Application transient_app_b = {
+    .name = "Transient B",
+    .required_capabilities = APP_CAP_DISPLAY | APP_CAP_INPUT,
+    .state_size = sizeof(TestState) + 64,
+    .state_policy = APP_STATE_TRANSIENT,
+};
+
 static void send_button(
     AppManager *manager,
     InputButton button)
@@ -110,7 +133,11 @@ int main(void)
         .width = 240,
         .height = 135,
     };
-    const Application *const applications[] = {&test_app};
+    const Application *const applications[] = {
+        &test_app,
+        &transient_app_a,
+        &transient_app_b,
+    };
     AppManager manager;
 
     assert(app_manager_init(
@@ -118,13 +145,17 @@ int main(void)
         &surface,
         &launcher,
         applications,
-        1,
+        3,
         APP_CAP_DISPLAY | APP_CAP_INPUT,
         NULL,
         NULL,
         NULL,
         NULL));
     assert(app_manager_active_application(&manager) == &launcher);
+    assert(manager.application_slots[0].state !=
+        manager.application_slots[1].state);
+    assert(manager.application_slots[1].state ==
+        manager.application_slots[2].state);
 
     send_button(&manager, INPUT_A);
     assert(app_manager_active_application(&manager) == &test_app);
@@ -148,6 +179,23 @@ int main(void)
     assert(app_start_count == 2);
     assert(app_was_cleared_before_start);
     assert(app_state->value == 42);
+
+    send_button(&manager, INPUT_HOME);
+    send_button(&manager, INPUT_LEFT);
+    assert(app_manager_active_application(&manager) == &transient_app_a);
+    memset(
+        manager.application_slots[1].state,
+        0xa5,
+        transient_app_a.state_size);
+
+    send_button(&manager, INPUT_HOME);
+    send_button(&manager, INPUT_RIGHT);
+    assert(app_manager_active_application(&manager) == &transient_app_b);
+    const uint8_t *shared_state = manager.application_slots[2].state;
+    for (size_t i = 0; i < transient_app_b.state_size; i++)
+    {
+        assert(shared_state[i] == 0);
+    }
 
     return 0;
 }

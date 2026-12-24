@@ -21,6 +21,7 @@ if(PICO_CYW43_SUPPORTED)
     target_compile_definitions(network_service PRIVATE APP_NETWORK_PICO_W=1)
     target_link_libraries(network_service
         PRIVATE
+            pico_rand
             pico_cyw43_arch_lwip_sys_freertos
     )
 endif()

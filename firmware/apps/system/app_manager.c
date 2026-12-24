@@ -193,6 +193,7 @@ static bool assign_state_slots(
         return false;
     }
 
+    size_t transient_slot_size = 0;
     for (size_t i = 0; i < application_count; i++)
     {
         if (applications[i] == NULL)
@@ -201,6 +202,15 @@ static bool assign_state_slots(
         }
 
         const size_t slot_size = aligned_state_size(applications[i]->state_size);
+        if (applications[i]->state_policy == APP_STATE_TRANSIENT)
+        {
+            if (slot_size > transient_slot_size)
+            {
+                transient_slot_size = slot_size;
+            }
+            continue;
+        }
+
         if (offset + slot_size > sizeof(manager->state_pool.bytes))
         {
             return false;
@@ -212,6 +222,25 @@ static bool assign_state_slots(
         };
         offset += slot_size;
     }
+
+    if (offset + transient_slot_size > sizeof(manager->state_pool.bytes))
+    {
+        return false;
+    }
+
+    void *transient_state = &manager->state_pool.bytes[offset];
+    for (size_t i = 0; i < application_count; i++)
+    {
+        if (applications[i]->state_policy != APP_STATE_TRANSIENT)
+        {
+            continue;
+        }
+        manager->application_slots[i] = (ManagedApplication){
+            .application = applications[i],
+            .state = transient_state,
+        };
+    }
+    offset += transient_slot_size;
 
     return offset <= sizeof(manager->state_pool.bytes);
 }

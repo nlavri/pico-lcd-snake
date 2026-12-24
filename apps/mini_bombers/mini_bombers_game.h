@@ -1,0 +1,156 @@
+#ifndef PICO_LCD_MINI_BOMBERS_GAME_H
+#define PICO_LCD_MINI_BOMBERS_GAME_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum
+{
+    MINI_BOMBERS_COLUMNS = 96,
+    MINI_BOMBERS_ROWS = 64,
+    MINI_BOMBERS_MAX_BOMBS = 8,
+    MINI_BOMBERS_MAX_ENEMIES = 10,
+    MINI_BOMBERS_TREASURE_COUNT = 48,
+    MINI_BOMBERS_MAX_RANGE = 5,
+    MINI_BOMBERS_MAX_CAPACITY = 4,
+    // A filled radius-five disk contains 81 tile centres.
+    MINI_BOMBERS_MAX_FLAMES = MINI_BOMBERS_MAX_CAPACITY * 81,
+    MINI_BOMBERS_REVEALED_BYTES =
+        (MINI_BOMBERS_COLUMNS * MINI_BOMBERS_ROWS + 7) / 8,
+};
+
+typedef enum MiniBombersTile
+{
+    MINI_BOMBERS_FLOOR,
+    MINI_BOMBERS_DIRT,
+    MINI_BOMBERS_ROCK,
+    MINI_BOMBERS_TREASURE,
+    MINI_BOMBERS_HIDDEN_EXIT,
+    MINI_BOMBERS_OPEN_EXIT,
+    MINI_BOMBERS_TARMAC,
+    MINI_BOMBERS_STREAM,
+    MINI_BOMBERS_BRIDGE,
+    MINI_BOMBERS_CAMPFIRE,
+    MINI_BOMBERS_PUDDLE,
+    MINI_BOMBERS_LAKE,
+    MINI_BOMBERS_FALL_POOL,
+} MiniBombersTile;
+
+typedef enum MiniBombersDirection
+{
+    MINI_BOMBERS_DIRECTION_NONE,
+    MINI_BOMBERS_DIRECTION_UP,
+    MINI_BOMBERS_DIRECTION_DOWN,
+    MINI_BOMBERS_DIRECTION_LEFT,
+    MINI_BOMBERS_DIRECTION_RIGHT,
+} MiniBombersDirection;
+
+typedef enum MiniBombersStatus
+{
+    MINI_BOMBERS_PLAYING,
+    MINI_BOMBERS_WON,
+    MINI_BOMBERS_LOST,
+} MiniBombersStatus;
+
+typedef enum MiniBombersEquipment
+{
+    MINI_BOMBERS_EQUIPMENT_BLAST,
+    MINI_BOMBERS_EQUIPMENT_FUSE,
+    MINI_BOMBERS_EQUIPMENT_CAPACITY,
+    MINI_BOMBERS_EQUIPMENT_COUNT,
+} MiniBombersEquipment;
+
+typedef uint32_t (*MiniBombersRandomSource)(void *context);
+
+typedef struct MiniBombersBomb
+{
+    uint16_t fuse_ms;
+    int8_t x;
+    int8_t y;
+    bool active;
+} MiniBombersBomb;
+
+enum { MINI_SPIDER, MINI_BAT, MINI_SLIME, MINI_ENEMY_KINDS };
+
+typedef struct MiniBombersEnemy
+{
+    int8_t x;
+    int8_t y;
+    bool alive;
+    uint8_t kind;
+    int8_t dx, dy;
+} MiniBombersEnemy;
+
+typedef struct MiniBombersFlame
+{
+    int8_t x;
+    int8_t y;
+    uint8_t ticks;
+} MiniBombersFlame;
+
+typedef struct MiniBombersGame
+{
+    uint8_t tiles[MINI_BOMBERS_ROWS][MINI_BOMBERS_COLUMNS];
+    uint8_t revealed[MINI_BOMBERS_REVEALED_BYTES];
+    MiniBombersBomb bombs[MINI_BOMBERS_MAX_BOMBS];
+    MiniBombersEnemy enemies[MINI_BOMBERS_MAX_ENEMIES];
+    MiniBombersFlame flames[MINI_BOMBERS_MAX_FLAMES];
+    uint16_t flame_count;
+    MiniBombersRandomSource random_source;
+    void *random_context;
+    uint32_t cash;
+    uint16_t bomb_fuse_ms;
+    uint16_t invulnerable_ms;
+    uint16_t enemy_elapsed_ms;
+    uint16_t enemy_step_ms;
+    uint8_t enemy_turn;
+    uint16_t flame_elapsed_ms;
+    int8_t player_x;
+    int8_t player_y;
+    int8_t exit_x;
+    int8_t exit_y;
+    uint8_t lives;
+    uint8_t treasures_remaining;
+    uint8_t enemies_remaining;
+    uint8_t blast_radius;
+    uint8_t bomb_capacity;
+    uint8_t level;
+    uint8_t player_step;
+    uint8_t dig_ms;
+    int16_t offset_x, offset_y; // 256 units per cell, relative to its centre.
+    int16_t remainder_x, remainder_y;
+    uint16_t stride;
+    int8_t facing_x, facing_y;
+    MiniBombersDirection player_facing;
+    MiniBombersStatus status;
+} MiniBombersGame;
+
+void mini_bombers_game_init(
+    MiniBombersGame *game,
+    MiniBombersRandomSource random_source,
+    void *random_context);
+void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level);
+int mini_bombers_bank_distance(int row, unsigned level);
+bool mini_bombers_game_move(
+    MiniBombersGame *game,
+    MiniBombersDirection direction);
+bool mini_bombers_game_place_bomb(MiniBombersGame *game);
+bool mini_bombers_walk(MiniBombersGame *game, int sx, int sy,
+    bool iso, uint32_t elapsed_ms);
+bool mini_bombers_game_update(MiniBombersGame *game, uint32_t elapsed_ms);
+bool mini_bombers_game_is_revealed(
+    const MiniBombersGame *game,
+    int x,
+    int y);
+bool mini_bombers_game_has_flame(
+    const MiniBombersGame *game,
+    int x,
+    int y);
+uint16_t mini_bombers_game_upgrade_cost(
+    const MiniBombersGame *game,
+    MiniBombersEquipment equipment);
+bool mini_bombers_game_buy_upgrade(
+    MiniBombersGame *game,
+    MiniBombersEquipment equipment);
+
+#endif

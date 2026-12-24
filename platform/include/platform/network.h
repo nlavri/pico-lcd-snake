@@ -45,6 +45,17 @@ typedef struct NetworkSnapshot
     size_t access_point_count;
 } NetworkSnapshot;
 
+enum { PEER_BYTES = 24 };
+typedef enum { PEER_OFF, PEER_STARTING, PEER_SEARCHING, PEER_JOINING,
+    PEER_WAITING, PEER_LINKED, PEER_FAILED, PEER_CLOSING } PeerStatus;
+typedef struct {
+    PeerStatus status;
+    uint16_t room;
+    uint16_t pin;
+    uint32_t received;
+    uint8_t bytes[PEER_BYTES];
+} PeerSnapshot;
+
 typedef struct NetworkServiceApi
 {
     void (*get_snapshot)(NetworkSnapshot *snapshot);
@@ -54,6 +65,9 @@ typedef struct NetworkServiceApi
         const char *password,
         NetworkAuth auth);
     bool (*request_forget)(void);
+    bool (*peer_start)(bool host, uint16_t pin);
+    void (*peer_stop)(void);
+    void (*peer_exchange)(const uint8_t *out, PeerSnapshot *in);
 } NetworkServiceApi;
 
 const char *network_status_name(NetworkStatus status);

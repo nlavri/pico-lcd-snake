@@ -66,9 +66,10 @@ game-data flash layout.
 
 The firmware starts in the application launcher. Use up/down to select an app,
 then joystick-right or joystick-click to start or resume it. A shows launcher
-help and B restarts the selected app. Application state is retained while the
-launcher is visible. Holding A+B for 750 ms inside an application is the global
-return-to-launcher gesture; all joystick controls remain available to apps.
+help. Persistent application state is retained while the launcher is visible;
+larger transient apps release their state on exit. Holding A+B for 750 ms
+inside an application is the global return-to-launcher gesture; all joystick
+controls remain available to apps.
 Weather, Temperature, and Settings also use B as contextual Back: it returns
 home from their top-level screen and goes back one level in nested screens.
 Controls that need B, such as Snake speed adjustment and password deletion,
@@ -87,6 +88,57 @@ scroll direction, up/down changes speed, click pauses, A switches between four
 and eight sprites, and B resets the camera. The HUD reports CPU render time;
 the LCD transfer continues asynchronously through DMA. The 240 x 240 SpotPear
 variant exposes more vertical scenery while preserving the same world layout.
+
+Mini Bombers is an original adaptation inspired by Skitso Productions' DOS
+gameplay, using new code and artwork. Explore a scrolling 96 x 64 mine under
+fog of war, dig through earth, collect optional treasure for cash, avoid or
+blast roaming monsters, and uncover the hidden exit. A pre-mission shop spends
+cash on blast range, fuse speed, and simultaneous-bomb capacity. The animated
+top-down miner faces and walks in the joystick direction. The joystick moves,
+BTN1/click places a bomb, BTN2 pauses, and holding BTN1+BTN2 returns home. Tap
+the right side of the HUD to place a bomb on the EP-0172 touch screen. Its
+transient state is released when returning to the launcher.
+
+Choose **Mini Bombers ISO** for a lantern-lit dungeon with a cloaked miner,
+raised stone walls and textured earth. Both views have clusters of solid rock
+and a single winding mine track. Monsters can follow the track too.
+Each mine has three shallow, walkable streams. The generator reserves level
+channels and clear grassy banks before placing rock, earth, treasure or exits.
+Roads cross the streams on wooden bridges. Water, torches and blast flames
+animate during play and freeze on pause. All gem shapes and colors pay $100.
+Animated log fires in dry clearings are safe to cross. Monsters start in
+separate regions at least 14 tiles from the entrance. Spiders and bats
+occasionally pause or change direction.
+Red spiders chase within six tiles, violet bats fly over earth, and green
+slimes hop every other turn and favor streams. All three avoid flames and
+solid rock. Contact costs one life and a blast kill earns $250.
+Both views steer relative to the screen. On EP-0172, tilt gently to walk or
+fully to run. The miner slides along solid rock and digs when crossing earth.
+Bombs cover a circular area measured in map tiles. Rock blocks the blast,
+and the first layer of earth absorbs it.
+Both launcher entries share the simulation, shop, campaign and controls.
+Each launch starts a fresh mine. Only one game state is resident at a time.
+### Two-board movement test (EP-0172, Wi-Fi models)
+
+Open either Mini Bombers view on each board. On the first help screen,
+BTN1 still starts solo play. For a direct game, use these controls.
+
+1. Push **left** on one board to host. Wait for its four-digit PIN.
+2. Push **right** on the other to join. Tap all four digits, including any
+   leading zeros, then **ENTER**. **DEL** erases the last digit. Alternatively,
+   select a digit with left/right, change it with up/down and press **BTN1**.
+3. When connected, press **BTN1** on each board to ready up. Move the red
+   host and blue guest with the joysticks. The two views can be different.
+4. **BTN2** leaves the session or cancels pairing. After an incorrect PIN,
+   back out and choose Join again.
+
+The host runs a temporary Wi-Fi access point. No router is needed. The guest
+uses the first nearby MB-xxxx room it finds, so run one host at a time.
+The short PIN is intended for casual local play. Normal Wi-Fi is interrupted
+during play and the firmware attempts to reconnect on exit.
+
+This arena tests movement only. Mining, bombs, monsters and scoring remain
+solo features. See `docs/architecture/mini-bombers-plan.md` for the roadmap.
 
 The Temperature app samples the RP2040 internal sensor twice per second. Its
 large reading moves through a violet, blue, cyan, green, yellow, orange, and red

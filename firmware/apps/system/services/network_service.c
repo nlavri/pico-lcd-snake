@@ -50,6 +50,9 @@ static QueueHandle_t command_queue;
 #include "lwip/sockets.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
+#include "lwip/dhcp.h"
+#include "lwip/tcpip.h"
+#include "pico/rand.h"
 
 #define WEATHER_HOST "wttr.in"
 #define WEATHER_PORT 80
@@ -822,6 +825,8 @@ static void handle_command(const NetworkCommand *command)
     }
 }
 
+#include "peer_link.inc"
+
 static void network_task(void *parameter)
 {
     (void)parameter;
@@ -850,6 +855,11 @@ static void network_task(void *parameter)
 
     while (true)
     {
+        if (peer_poll())
+        {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
         NetworkCommand command;
         if (xQueueReceive(
                 command_queue,
@@ -986,6 +996,11 @@ static const NetworkServiceApi service_api = {
     .request_scan = request_scan,
     .request_connect = request_connect,
     .request_forget = request_forget,
+#if APP_NETWORK_PICO_W
+    .peer_start = peer_start,
+    .peer_stop = peer_stop,
+    .peer_exchange = peer_exchange,
+#endif
 };
 
 static const WeatherServiceApi weather_api = {

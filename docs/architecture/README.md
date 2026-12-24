@@ -260,11 +260,12 @@ require `APP_CAP_WIFI`, so the launcher omits them from a regular Pico.
 
 ### Application State
 
-The manager owns one fixed, correctly aligned state pool. Each registered
-application receives a stable slice sized from its `state_size`:
+The manager owns one fixed, correctly aligned state pool. Persistent
+applications receive stable slices sized from their `state_size`; transient
+applications share one reusable slice sized for the largest transient app:
 
 ```c
-#define APP_STATE_POOL_SIZE 4096
+#define APP_STATE_POOL_SIZE 12288
 
 static max_align_t app_state_pool[
     APP_STATE_POOL_SIZE / sizeof(max_align_t)
@@ -274,8 +275,10 @@ static max_align_t app_state_pool[
 Persistent applications are paused when they lose focus and resumed with their
 state intact. Restart explicitly calls `stop()`, clears that application's
 slice, and calls `start()` again. Transient applications are stopped and
-cleared whenever they lose focus. Startup rejects a registry whose aligned
-states do not fit in the pool.
+cleared whenever they lose focus, allowing Settings, SSH, Platformer, and games
+to reuse the same SRAM instead of reserving their maximum sizes simultaneously.
+Startup rejects a registry whose persistent slices plus the largest transient
+slice do not fit in the pool.
 
 ### Switching Lifecycle
 
@@ -290,7 +293,7 @@ Wait for any submitted display transfer
         ↓
 Discard queued foreground input
         ↓
-Select the destination application's state slice
+Select its persistent slice or the shared transient slice
         ↓
 Call start() once, or resume() when already initialized
         ↓

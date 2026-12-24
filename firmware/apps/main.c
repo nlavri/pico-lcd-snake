@@ -48,6 +48,9 @@ static void ui_task(void *parameter)
         previous_time_ms = now_ms;
 
         const PlatformInputState input = platform_input_read();
+        manager.context.stick_x = input.stick_x;
+        manager.context.stick_y = input.stick_y;
+        manager.context.analog_stick = input.analog_stick;
         InputEvent events[INPUT_EVENT_BATCH_CAPACITY];
         const size_t event_count = input_events_update(
             &input_source,

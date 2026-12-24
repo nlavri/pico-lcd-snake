@@ -16,6 +16,8 @@ typedef struct PlatformInputState
     bool touch;
     uint16_t touch_x;
     uint16_t touch_y;
+    int16_t stick_x, stick_y; // Centred ADC counts, positive right/down.
+    bool analog_stick;
 } PlatformInputState;
 
 void platform_input_init(void);
