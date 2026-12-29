@@ -25,6 +25,8 @@ set(APP_DISPLAY_SPI_BAUDRATE 10000000 CACHE STRING
 option(APP_ENABLE_PLATFORMER "Include the platformer demo app" ON)
 option(APP_ENABLE_SSH "Include the SSH app and service" ON)
 option(APP_ENABLE_MINI_BOMBERS "Include the Mini Bombers game" ON)
+option(APP_COOP_QUICK_PIN "Use one-tap, single-digit Mini Bombers pairing" OFF)
+option(APP_COOP_SELFTEST "Enable two-board USB test commands on the lab bench" OFF)
 set_property(CACHE APP_HARDWARE PROPERTY STRINGS
     waveshare_pico_lcd_1_14
     spotpear_rpi_lcd_1_54
@@ -35,6 +37,14 @@ include(cmake/pico_sdk_import.cmake)
 project(pico-lcd C CXX ASM)
 
 pico_sdk_init()
+
+if(APP_COOP_SELFTEST)
+    if(NOT APP_COOP_QUICK_PIN OR NOT APP_ENABLE_MINI_BOMBERS OR
+       NOT PICO_BOARD STREQUAL "pico2_w" OR NOT APP_HARDWARE STREQUAL "geeekpi_ep0172")
+        message(FATAL_ERROR "Co-op self-test requires the Pico 2 W EP-0172 quick PIN build")
+    endif()
+    add_compile_definitions(APP_COOP_SELFTEST=1)
+endif()
 
 add_compile_definitions(
     APP_DISPLAY_SPI_BAUDRATE=${APP_DISPLAY_SPI_BAUDRATE})
@@ -59,9 +69,20 @@ else()
     add_compile_definitions(APP_INPUT_HOME_CLICK_B=0)
 endif()
 
-# Application firmware runs FreeRTOS on core 0 only; core 1 never executes
-# from flash, so flash_safe_execute only needs to mask core-0 interrupts.
-add_compile_definitions(PICO_FLASH_ASSUME_CORE1_SAFE=1)
+set(smp_default OFF)
+if(PICO_BOARD STREQUAL "pico2_w" AND APP_HARDWARE STREQUAL "geeekpi_ep0172")
+    set(smp_default ON)
+endif()
+option(APP_ENABLE_SMP "Enable FreeRTOS SMP and the render worker on RP2350" ${smp_default})
+if(APP_ENABLE_SMP)
+    if(NOT PICO_PLATFORM MATCHES "^rp2350-arm")
+        message(FATAL_ERROR "APP_ENABLE_SMP requires the RP2350 Arm FreeRTOS port")
+    endif()
+    # The kernel-linked SDK flash helper parks the other CPU during XIP writes.
+    add_compile_definitions(APP_ENABLE_SMP=1)
+else()
+    add_compile_definitions(APP_ENABLE_SMP=0 PICO_FLASH_ASSUME_CORE1_SAFE=1)
+endif()
 
 set(FREERTOS_KERNEL_PATH
     ${CMAKE_CURRENT_LIST_DIR}/third_party/FreeRTOS-Kernel)

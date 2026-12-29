@@ -1,6 +1,7 @@
 #include "platform/display.h"
 
 #include <stddef.h>
+#include <string.h>
 
 static void write_rgb565(uint8_t *destination, DisplayColor color)
 {
@@ -38,16 +39,33 @@ void display_fill_rectangle(
         return;
     }
 
-    uint8_t *bytes = (uint8_t *)surface->pixels;
-    for (int target_y = y0; target_y < y1; target_y++)
+    // LCD wire order. A halfword store paints one pixel, including on
+    // odd-width rows. Use aligned pairs for longer spans on both MCUs.
+    const uint16_t pixel = __builtin_bswap16(color);
+    const uint32_t pair = (uint32_t)pixel | ((uint32_t)pixel << 16);
+    const int stride = surface->width;
+    int count = x1-x0;
+    if (count == stride)
     {
-        uint8_t *destination = bytes +
-            (((size_t)target_y * surface->width + (size_t)x0) * 2u);
-        for (int target_x = x0; target_x < x1; target_x++)
+        count *= y1-y0;
+        y1 = y0+1;
+    }
+    for (int row = y0; row < y1; row++)
+    {
+        uint16_t *dst = surface->pixels + (size_t)row*stride + x0;
+        int remaining = count;
+        if (remaining >= 8)
         {
-            write_rgb565(destination, color);
-            destination += 2;
+            if ((uintptr_t)dst & 2u) { *dst++ = pixel; remaining--; }
+            uint32_t *aligned = __builtin_assume_aligned(dst, sizeof(uint32_t));
+            while (remaining >= 2)
+            {
+                memcpy(aligned++,&pair,sizeof(pair));
+                remaining -= 2;
+            }
+            dst = (uint16_t *)aligned;
         }
+        while (remaining-- > 0) *dst++ = pixel;
     }
 }
 

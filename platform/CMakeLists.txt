@@ -35,6 +35,9 @@ add_library(app_platform STATIC
     rp2040/time.c
 )
 
+# Avoid an out-of-line function call per pixel in the debug firmware.
+set_source_files_properties(display_primitives.c PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O3>")
+
 target_include_directories(app_platform
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/include

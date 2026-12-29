@@ -113,11 +113,11 @@ static void check_blasts(void)
     g.bomb_capacity = MINI_BOMBERS_MAX_CAPACITY;
     for (int i = 0; i < g.bomb_capacity; i++)
     {
-        g.player_x = 10 + 12*i;
-        g.player_y = 10;
+        g.miner.player_x = 10 + 12*i;
+        g.miner.player_y = 10;
         assert(mini_bombers_game_place_bomb(&g));
     }
-    g.player_x = g.player_y = 1;
+    g.miner.player_x = g.miner.player_y = 1;
     mini_bombers_game_update(&g, g.bomb_fuse_ms);
     assert(g.flame_count == MINI_BOMBERS_MAX_FLAMES);
     for (int y = -5; y <= 5; y++)
@@ -129,17 +129,38 @@ static void check_blasts(void)
 
     g.tiles[10][9] = MINI_BOMBERS_ROCK;
     g.tiles[9][11] = MINI_BOMBERS_DIRT;
-    g.player_x = g.player_y = 10;
+    g.miner.player_x = g.miner.player_y = 10;
     assert(mini_bombers_game_place_bomb(&g));
     g.bombs[0].fuse_ms = 1;
-    g.player_x = g.player_y = 13;
+    g.miner.player_x = g.miner.player_y = 13;
     assert(mini_bombers_game_place_bomb(&g));
-    g.player_x = g.player_y = 1;
+    g.miner.player_x = g.miner.player_y = 1;
     mini_bombers_game_update(&g, 1);
     assert(!g.bombs[1].active);
     assert(!mini_bombers_game_has_flame(&g, 9, 9));
     assert(g.tiles[9][11] == MINI_BOMBERS_FLOOR);
     assert(!mini_bombers_game_has_flame(&g, 12, 8));
+}
+
+static void check_enemy_blasts(void)
+{
+    // Direct hit, trailing edge, completely clear, and rock cover.
+    const int dx[] = {1,-1,0,0}, dy[] = {0,0,1,-1};
+    for (int kind=0;kind<MINI_ENEMY_KINDS;kind++)
+    for (int dir=0;dir<4;dir++)
+    for (int pose=0;pose<4;pose++)
+    {
+        MiniBombersGame g = { .lives=3, .blast_radius=2, .enemy_step_ms=400,
+            .enemies_remaining=1, .enemy_elapsed_ms=pose==2 ? 300 : 80 };
+        const int distance = pose==0 ? 2 : 3;
+        g.enemies[0] = (MiniBombersEnemy){.alive=true,.kind=kind,
+            .x=10+distance*dx[dir],.y=10+distance*dy[dir],.dx=dx[dir],.dy=dy[dir]};
+        g.bombs[0] = (MiniBombersBomb){.active=true,.x=10,.y=10,.fuse_ms=1};
+        if (pose==3) g.tiles[10+dy[dir]][10+dx[dir]] = MINI_BOMBERS_ROCK;
+        mini_bombers_game_update(&g,1);
+        assert(g.enemies[0].alive == (pose>=2));
+        assert(g.cash == (pose>=2 ? 0 : 250));
+    }
 }
 
 static void check_monsters(void)
@@ -152,8 +173,8 @@ static void check_monsters(void)
     for (int y = 8; y <= 12; y++)
         for (int x = 8; x <= 22; x++)
             g.tiles[y][x] = MINI_BOMBERS_ROCK;
-    g.player_x = 8;
-    g.player_y = 10;
+    g.miner.player_x = 8;
+    g.miner.player_y = 10;
     g.enemies[0] = (MiniBombersEnemy){.alive=true,.kind=MINI_SPIDER,.x=10,.y=10};
     g.enemies[1] = (MiniBombersEnemy){.alive=true,.kind=MINI_BAT,.x=15,.y=10};
     g.enemies[2] = (MiniBombersEnemy){.alive=true,.kind=MINI_SLIME,.x=20,.y=10};
@@ -177,25 +198,26 @@ int main(void)
         uint32_t rng = 11;
         mini_bombers_game_init(&miner, deterministic_random, &rng);
         assert(mini_bombers_game_move(&miner, MINI_BOMBERS_DIRECTION_RIGHT));
-        assert(!miner.dig_ms);
+        assert(!miner.miner.dig_ms);
         miner.tiles[1][3] = MINI_BOMBERS_DIRT;
         assert(mini_bombers_game_move(&miner, MINI_BOMBERS_DIRECTION_RIGHT));
-        assert(miner.dig_ms && miner.tiles[1][3] == MINI_BOMBERS_FLOOR);
+        assert(miner.miner.dig_ms && miner.tiles[1][3] == MINI_BOMBERS_FLOOR);
         assert(mini_bombers_game_update(&miner, 90));
-        assert(miner.dig_ms);
+        assert(miner.miner.dig_ms);
         assert(mini_bombers_game_move(&miner, MINI_BOMBERS_DIRECTION_LEFT));
-        assert(!miner.dig_ms);
+        assert(!miner.miner.dig_ms);
         miner.tiles[1][3] = MINI_BOMBERS_DIRT;
         assert(mini_bombers_game_move(&miner, MINI_BOMBERS_DIRECTION_RIGHT));
         assert(mini_bombers_game_update(&miner, 170));
-        assert(!miner.dig_ms);
+        assert(!miner.miner.dig_ms);
         assert(mini_bombers_game_place_bomb(&miner));
         miner.tiles[1][4] = MINI_BOMBERS_DIRT;
-        miner.player_x = 8;
+        miner.miner.player_x = 8;
         mini_bombers_game_update(&miner, miner.bomb_fuse_ms);
-        assert(!miner.dig_ms && miner.tiles[1][4] == MINI_BOMBERS_FLOOR);
+        assert(!miner.miner.dig_ms && miner.tiles[1][4] == MINI_BOMBERS_FLOOR);
     }
     check_blasts();
+    check_enemy_blasts();
     MiniBombersGame game;
     uint32_t seed = 1;
     mini_bombers_game_init(&game, deterministic_random, &seed);
@@ -203,21 +225,21 @@ int main(void)
     assert(game.lives == 3);
     assert(!mini_bombers_walk(&game, 200, -100, false, 50));
     assert(mini_bombers_walk(&game, 900, 0, false, 50));
-    const int slow = game.offset_x;
+    const int slow = game.miner.offset_x;
     assert(slow > 0 && !mini_bombers_walk(&game, 0, 0, false, 50));
-    assert(game.offset_x == slow);
+    assert(game.miner.offset_x == slow);
     assert(mini_bombers_walk(&game, 2000, 0, false, 50));
-    assert(game.offset_x > slow * 2);
+    assert(game.miner.offset_x > slow * 2);
     mini_bombers_game_init(&game, deterministic_random, &seed);
     for (int i = 0; i < 6; i++)
         mini_bombers_walk(&game, -1500, 1500, false, 50);
-    assert(game.player_x == 1 && game.offset_x > -88 && game.player_y > 1);
+    assert(game.miner.player_x == 1 && game.miner.offset_x > -88 && game.miner.player_y > 1);
     mini_bombers_game_init(&game, deterministic_random, &seed);
     game.tiles[2][2] = MINI_BOMBERS_ROCK;
     for (int i = 0; i < 3; i++)
     {
         mini_bombers_walk(&game, 1500, 1500, false, 50);
-        assert(game.player_x != 2 || game.player_y != 2);
+        assert(game.miner.player_x != 2 || game.miner.player_y != 2);
     }
     mini_bombers_game_init(&game, deterministic_random, &seed);
     assert(game.cash == 500);
@@ -247,15 +269,15 @@ int main(void)
     game.treasures_remaining++;
     assert(mini_bombers_game_move(
         &game, MINI_BOMBERS_DIRECTION_RIGHT));
-    assert(game.player_x == 3);
+    assert(game.miner.player_x == 3);
     assert(game.treasures_remaining == 32);
     assert(game.cash >= 100);
 
     mini_bombers_game_init(&game, deterministic_random, &seed);
     assert(mini_bombers_game_place_bomb(&game));
     assert(!mini_bombers_game_place_bomb(&game));
-    game.player_x = 5;
-    game.player_y = 1;
+    game.miner.player_x = 5;
+    game.miner.player_y = 1;
     assert(mini_bombers_game_update(&game, 1500));
     assert(!game.bombs[0].active);
     assert(mini_bombers_game_has_flame(&game, 1, 1));
@@ -263,8 +285,8 @@ int main(void)
 
     const int exit_x = game.exit_x;
     const int exit_y = game.exit_y;
-    game.player_x = (int8_t)(exit_x - 1);
-    game.player_y = (int8_t)exit_y;
+    game.miner.player_x = (int8_t)(exit_x - 1);
+    game.miner.player_y = (int8_t)exit_y;
     game.tiles[exit_y][exit_x - 1] = MINI_BOMBERS_FLOOR;
     assert(mini_bombers_game_move(
         &game, MINI_BOMBERS_DIRECTION_RIGHT));

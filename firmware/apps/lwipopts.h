@@ -1,6 +1,12 @@
 #ifndef PICO_LCD_LWIPOPTS_H
 #define PICO_LCD_LWIPOPTS_H
 
+#if APP_ENABLE_SMP
+// The lwIP port creates its own thread. Pin it at entry, before stack init.
+void app_pin_tcpip_thread(void);
+#define LWIP_MARK_TCPIP_THREAD() app_pin_tcpip_thread()
+#endif
+
 #define NO_SYS 0
 #define LWIP_SOCKET 1
 #define LWIP_NETCONN 1

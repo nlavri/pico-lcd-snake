@@ -1,6 +1,7 @@
 add_library(network_service STATIC
     network_service.c
 )
+target_compile_definitions(network_service PRIVATE APP_COOP_QUICK_PIN=$<BOOL:${APP_COOP_QUICK_PIN}>)
 
 target_include_directories(network_service
     PUBLIC

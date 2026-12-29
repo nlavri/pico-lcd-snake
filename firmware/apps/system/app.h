@@ -96,6 +96,12 @@ struct Application
     AppResult (*handle_event)(void *state, const InputEvent *event);
     AppResult (*update)(void *state, uint32_t elapsed_ms);
     void (*render)(const void *state, DisplaySurface *surface);
+
+    // Optional Core 1 policy. Capture into independent, aligned storage on
+    // Core 0. Return false to render the current screen synchronously.
+    bool (*capture_render)(const void *state, void *snapshot, size_t capacity);
+    // Runs on Core 0 only for frames belonging to the current activation.
+    void (*render_complete)(void *state, uint32_t duration_us);
 };
 
 static inline bool app_is_available(

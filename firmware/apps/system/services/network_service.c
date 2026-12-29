@@ -48,6 +48,7 @@ static QueueHandle_t command_queue;
 
 #include "lwip/netdb.h"
 #include "lwip/sockets.h"
+#include "socket_errno.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/netif.h"
 #include "lwip/dhcp.h"
@@ -827,6 +828,13 @@ static void handle_command(const NetworkCommand *command)
 
 #include "peer_link.inc"
 
+#if APP_ENABLE_SMP
+void app_pin_tcpip_thread(void)
+{
+    vTaskCoreAffinitySet(NULL, 1u);
+}
+#endif
+
 static void network_task(void *parameter)
 {
     (void)parameter;
@@ -997,9 +1005,11 @@ static const NetworkServiceApi service_api = {
     .request_connect = request_connect,
     .request_forget = request_forget,
 #if APP_NETWORK_PICO_W
+    .peer_discover = peer_discover,
     .peer_start = peer_start,
     .peer_stop = peer_stop,
     .peer_exchange = peer_exchange,
+    .peer_diagnostics = peer_diagnostics,
 #endif
 };
 
@@ -1021,14 +1031,18 @@ bool network_service_start(void)
         return false;
     }
 
-    return xTaskCreateStatic(
+    TaskHandle_t task = xTaskCreateStatic(
         network_task,
         "network",
         NETWORK_TASK_STACK_DEPTH,
         NULL,
         NETWORK_TASK_PRIORITY,
         network_task_stack,
-        &network_task_storage) != NULL;
+        &network_task_storage);
+#if APP_ENABLE_SMP
+    if (task) vTaskCoreAffinitySet(task, 1u);
+#endif
+    return task != NULL;
 #else
     return true;
 #endif

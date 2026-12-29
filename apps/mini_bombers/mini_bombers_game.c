@@ -308,10 +308,10 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
     game->bomb_capacity = bomb_capacity;
     game->lives = lives;
     game->level = level == 0 ? 1 : level;
-    game->player_x = 1;
-    game->player_y = 1;
-    game->player_facing = MINI_BOMBERS_DIRECTION_DOWN;
-    game->facing_y = 1;
+    game->miner.player_x = 1;
+    game->miner.player_y = 1;
+    game->miner.player_facing = MINI_BOMBERS_DIRECTION_DOWN;
+    game->miner.facing_y = 1;
     game->status = MINI_BOMBERS_PLAYING;
     const unsigned speed_increase = (unsigned)(game->level - 1u) * 18u;
     game->enemy_step_ms = speed_increase >=
@@ -370,7 +370,7 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
             }
         }
     }
-    reveal_around(game, game->player_x, game->player_y);
+    reveal_around(game, game->miner.player_x, game->miner.player_y);
 }
 
 static void direction_delta(
@@ -384,23 +384,30 @@ static void direction_delta(
     if (direction == MINI_BOMBERS_DIRECTION_RIGHT) *dx = 1;
 }
 
-static void damage_player(MiniBombersGame *game)
+void mini_bombers_swap_miners(MiniBombersGame *g)
 {
-    if (game->status != MINI_BOMBERS_PLAYING || game->invulnerable_ms > 0)
+    MiniBombersMiner tmp = g->miner;
+    g->miner = g->partner;
+    g->partner = tmp;
+}
+
+static void damage_player(MiniBombersGame *game, MiniBombersMiner *miner)
+{
+    if (game->status != MINI_BOMBERS_PLAYING || miner->invulnerable_ms > 0)
         return;
-    game->dig_ms = 0;
+    miner->dig_ms = 0;
     if (game->lives > 0) game->lives--;
     if (game->lives == 0)
     {
         game->status = MINI_BOMBERS_LOST;
         return;
     }
-    game->player_x = 1;
-    game->player_y = 1;
-    game->invulnerable_ms = PLAYER_INVULNERABLE_MS;
-    game->offset_x = game->offset_y = 0;
-    game->remainder_x = game->remainder_y = 0;
-    reveal_around(game, game->player_x, game->player_y);
+    miner->player_x = 1 + miner->id;
+    miner->player_y = 1;
+    miner->invulnerable_ms = PLAYER_INVULNERABLE_MS;
+    miner->offset_x = miner->offset_y = 0;
+    miner->remainder_x = miner->remainder_y = 0;
+    reveal_around(game, miner->player_x, miner->player_y);
 }
 
 static void check_enemy_contact(MiniBombersGame *game)
@@ -408,10 +415,10 @@ static void check_enemy_contact(MiniBombersGame *game)
     for (size_t i = 0; i < MINI_BOMBERS_MAX_ENEMIES; i++)
     {
         if (game->enemies[i].alive &&
-            game->enemies[i].x == game->player_x &&
-            game->enemies[i].y == game->player_y)
+            game->enemies[i].x == game->miner.player_x &&
+            game->enemies[i].y == game->miner.player_y)
         {
-            damage_player(game);
+            damage_player(game, &game->miner);
             return;
         }
     }
@@ -421,12 +428,12 @@ bool mini_bombers_game_move(
     MiniBombersGame *game, MiniBombersDirection direction)
 {
     if (game->status != MINI_BOMBERS_PLAYING) return false;
-    game->player_facing = direction;
+    game->miner.player_facing = direction;
     int dx;
     int dy;
     direction_delta(direction, &dx, &dy);
-    const int x = game->player_x + dx;
-    const int y = game->player_y + dy;
+    const int x = game->miner.player_x + dx;
+    const int y = game->miner.player_y + dy;
     if ((dx == 0 && dy == 0) || !inside_map(x, y) ||
         game->tiles[y][x] == MINI_BOMBERS_ROCK)
         return false;
@@ -435,10 +442,10 @@ bool mini_bombers_game_move(
     if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT)
     {
         // Two axis crossings during one diagonal step share a single swing.
-        if (game->dig_ms <= 45) game->dig_ms = 165;
+        if (game->miner.dig_ms <= 45) game->miner.dig_ms = 165;
     }
-    else if (game->dig_ms < 150)
-        game->dig_ms = 0;
+    else if (game->miner.dig_ms < 150)
+        game->miner.dig_ms = 0;
     if (tile == MINI_BOMBERS_DIRT)
     {
         game->tiles[y][x] = MINI_BOMBERS_FLOOR;
@@ -457,8 +464,8 @@ bool mini_bombers_game_move(
         return true;
     }
 
-    game->player_x = (int8_t)x;
-    game->player_y = (int8_t)y;
+    game->miner.player_x = (int8_t)x;
+    game->miner.player_y = (int8_t)y;
     reveal_around(game, x, y);
     if (game->tiles[y][x] == MINI_BOMBERS_OPEN_EXIT)
         game->status = MINI_BOMBERS_WON;
@@ -468,11 +475,11 @@ bool mini_bombers_game_move(
 
 // Sweep a small footprint one axis at a time. A blocked axis leaves the
 // other free to slide, and the footprint prevents diagonal corner cuts.
-static bool walk_axis(MiniBombersGame *g, bool vertical, int delta)
+static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview)
 {
     if (!delta || g->status != MINI_BOMBERS_PLAYING) return false;
-    int16_t *offset = vertical ? &g->offset_y : &g->offset_x;
-    const int other = vertical ? g->offset_x : g->offset_y;
+    int16_t *offset = vertical ? &g->miner.offset_y : &g->miner.offset_x;
+    const int other = vertical ? g->miner.offset_x : g->miner.offset_y;
     const int sign = delta > 0 ? 1 : -1;
     int next = *offset + delta;
     if (sign*next >= 88)
@@ -480,8 +487,8 @@ static bool walk_axis(MiniBombersGame *g, bool vertical, int delta)
         const int edge = other >= 88 ? 1 : other <= -88 ? -1 : 0;
         for (int i = 0; i <= 1; i++)
         {
-            const int x = g->player_x + (vertical ? i*edge : sign);
-            const int y = g->player_y + (vertical ? sign : i*edge);
+            const int x = g->miner.player_x + (vertical ? i*edge : sign);
+            const int y = g->miner.player_y + (vertical ? sign : i*edge);
             if (!inside_map(x,y) || g->tiles[y][x] == MINI_BOMBERS_ROCK)
                 return false;
         }
@@ -491,26 +498,46 @@ static bool walk_axis(MiniBombersGame *g, bool vertical, int delta)
         const MiniBombersDirection dir = vertical
             ? (sign > 0 ? MINI_BOMBERS_DIRECTION_DOWN : MINI_BOMBERS_DIRECTION_UP)
             : (sign > 0 ? MINI_BOMBERS_DIRECTION_RIGHT : MINI_BOMBERS_DIRECTION_LEFT);
-        const int old = vertical ? g->player_y : g->player_x;
-        const bool changed = mini_bombers_game_move(g, dir);
-        if ((vertical ? g->player_y : g->player_x) != old + sign)
-            return changed;
+        if (preview)
+        {
+            const int x = g->miner.player_x + (vertical ? 0 : sign);
+            const int y = g->miner.player_y + (vertical ? sign : 0);
+            // Only step onto known ground. Crossing into an interaction
+            // needs a confirmed turn, even on the disposable render copy.
+            if (!mini_bombers_game_is_revealed(g,x,y) ||
+                mini_bombers_game_has_flame(g,x,y)) return false;
+            const MiniBombersTile tile = g->tiles[y][x];
+            if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT ||
+                tile == MINI_BOMBERS_OPEN_EXIT || tile == MINI_BOMBERS_TREASURE) return false;
+            for (int i=0; i<MINI_BOMBERS_MAX_ENEMIES; i++)
+                if (g->enemies[i].alive && g->enemies[i].x == x && g->enemies[i].y == y)
+                    return false;
+            g->miner.player_x = x;
+            g->miner.player_y = y;
+        }
+        else
+        {
+            const int old = vertical ? g->miner.player_y : g->miner.player_x;
+            const bool changed = mini_bombers_game_move(g, dir);
+            if ((vertical ? g->miner.player_y : g->miner.player_x) != old + sign)
+                return changed;
+        }
         next -= sign * 256;
     }
     *offset = (int16_t)next;
-    g->stride += (uint16_t)(sign*delta);
-    g->player_step = (uint8_t)(g->stride / 160);
+    g->miner.stride += (uint16_t)(sign*delta);
+    g->miner.player_step = (uint8_t)(g->miner.stride / 160);
     return true;
 }
 
-bool mini_bombers_walk(MiniBombersGame *g, int sx, int sy,
-    bool iso, uint32_t elapsed_ms)
+static bool walk(MiniBombersGame *g, int sx, int sy,
+    bool iso, uint32_t elapsed_ms, bool preview)
 {
     if (g->status != MINI_BOMBERS_PLAYING || !elapsed_ms) return false;
     const int magnitude = (int)sqrtf((float)(sx*sx + sy*sy));
     if (magnitude <= 400)
     {
-        g->remainder_x = g->remainder_y = 0;
+        g->miner.remainder_x = g->miner.remainder_y = 0;
         return false;
     }
     const int speed = magnitude >= 1900 ? 1536 : (magnitude-400)*1536/1500;
@@ -526,24 +553,34 @@ bool mini_bombers_walk(MiniBombersGame *g, int sx, int sy,
     {
         const int dt = elapsed_ms > 12 ? 12 : (int)elapsed_ms;
         elapsed_ms -= dt;
-        const int dx = vx*dt + g->remainder_x, dy = vy*dt + g->remainder_y;
-        g->remainder_x = dx % 1000;
-        g->remainder_y = dy % 1000;
-        changed |= walk_axis(g, false, dx/1000);
+        const int dx = vx*dt + g->miner.remainder_x, dy = vy*dt + g->miner.remainder_y;
+        g->miner.remainder_x = dx % 1000;
+        g->miner.remainder_y = dy % 1000;
+        changed |= walk_axis(g, false, dx/1000, preview);
         if (g->lives != lives) break;
-        changed |= walk_axis(g, true, dy/1000);
+        changed |= walk_axis(g, true, dy/1000, preview);
         if (g->lives != lives) break;
     }
     const int fx = sx*5/magnitude, fy = sy*5/magnitude;
     const int facing_x = (fx >= 2) - (fx <= -2);
     const int facing_y = (fy >= 2) - (fy <= -2);
-    changed |= g->facing_x != facing_x || g->facing_y != facing_y;
-    g->facing_x = facing_x;
-    g->facing_y = facing_y;
-    g->player_facing = facing_x ? (facing_x > 0 ? MINI_BOMBERS_DIRECTION_RIGHT :
+    changed |= g->miner.facing_x != facing_x || g->miner.facing_y != facing_y;
+    g->miner.facing_x = facing_x;
+    g->miner.facing_y = facing_y;
+    g->miner.player_facing = facing_x ? (facing_x > 0 ? MINI_BOMBERS_DIRECTION_RIGHT :
         MINI_BOMBERS_DIRECTION_LEFT) : (facing_y > 0 ? MINI_BOMBERS_DIRECTION_DOWN :
         MINI_BOMBERS_DIRECTION_UP);
     return changed;
+}
+
+bool mini_bombers_walk(MiniBombersGame *g, int sx, int sy, bool iso, uint32_t elapsed_ms)
+{
+    return walk(g,sx,sy,iso,elapsed_ms,false);
+}
+
+void mini_bombers_preview_walk(MiniBombersGame *g, int sx, int sy, bool iso, uint32_t elapsed_ms)
+{
+    walk(g,sx,sy,iso,elapsed_ms,true);
 }
 
 bool mini_bombers_game_place_bomb(MiniBombersGame *game)
@@ -555,8 +592,8 @@ bool mini_bombers_game_place_bomb(MiniBombersGame *game)
         if (game->bombs[i].active)
         {
             active_bombs++;
-            if (game->bombs[i].x == game->player_x &&
-                game->bombs[i].y == game->player_y)
+            if (game->bombs[i].x == game->miner.player_x &&
+                game->bombs[i].y == game->miner.player_y)
                 return false;
         }
     }
@@ -567,8 +604,8 @@ bool mini_bombers_game_place_bomb(MiniBombersGame *game)
         {
             game->bombs[i] = (MiniBombersBomb){
                 .fuse_ms = game->bomb_fuse_ms,
-                .x = game->player_x,
-                .y = game->player_y,
+                .x = game->miner.player_x,
+                .y = game->miner.player_y,
                 .active = true,
             };
             return true;
@@ -577,13 +614,27 @@ bool mini_bombers_game_place_bomb(MiniBombersGame *game)
     return false;
 }
 
+int mini_bombers_step_left(const MiniBombersGame *g)
+{
+    if (!g->enemy_step_ms) return 0;
+    const int left = 256 - g->enemy_elapsed_ms*384/g->enemy_step_ms;
+    return left > 0 ? left : 0;
+}
+
 static void eliminate_at(MiniBombersGame *game, int x, int y)
 {
-    if (game->player_x == x && game->player_y == y) damage_player(game);
+    if (game->miner.player_x == x && game->miner.player_y == y) damage_player(game, &game->miner);
+    if (game->coop && game->partner.player_x == x && game->partner.player_y == y)
+        damage_player(game, &game->partner);
     for (size_t i = 0; i < MINI_BOMBERS_MAX_ENEMIES; i++)
     {
         MiniBombersEnemy *enemy = &game->enemies[i];
-        if (enemy->alive && enemy->x == x && enemy->y == y)
+        // A moving sprite overlaps its departure tile until its trailing
+        // edge clears it. Keep direct hits on the destination lethal too.
+        if (!enemy->alive) continue;
+        const bool trailing = enemy->x-enemy->dx == x && enemy->y-enemy->dy == y &&
+            mini_bombers_step_left(game) >= 64;
+        if ((enemy->x == x && enemy->y == y) || trailing)
         {
             enemy->alive = false;
             if (game->enemies_remaining > 0) game->enemies_remaining--;
@@ -599,7 +650,7 @@ static void ignite_cell(MiniBombersGame *game, int x, int y)
     for (size_t i = 0; i < game->flame_count; i++)
     {
         if (game->flames[i].ticks > 0 &&
-            game->flames[i].x == x && game->flames[i].y == y)
+            game->flames[i].cell == y*MINI_BOMBERS_COLUMNS+x)
         {
             game->flames[i].ticks = FLAME_DURATION_TICKS;
             goto flame_recorded;
@@ -608,7 +659,7 @@ static void ignite_cell(MiniBombersGame *game, int x, int y)
     if (game->flame_count < MINI_BOMBERS_MAX_FLAMES)
     {
         game->flames[game->flame_count++] = (MiniBombersFlame){
-            .x = (int8_t)x, .y = (int8_t)y, .ticks = FLAME_DURATION_TICKS,
+            .cell = y*MINI_BOMBERS_COLUMNS+x, .ticks = FLAME_DURATION_TICKS,
         };
     }
 flame_recorded:
@@ -717,7 +768,7 @@ bool mini_bombers_game_has_flame(
     for (size_t i = 0; i < game->flame_count; i++)
     {
         if (game->flames[i].ticks > 0 &&
-            game->flames[i].x == x && game->flames[i].y == y)
+            game->flames[i].cell == y*MINI_BOMBERS_COLUMNS+x)
             return true;
     }
     return false;
@@ -725,8 +776,12 @@ bool mini_bombers_game_has_flame(
 
 static int player_distance(const MiniBombersGame *g, int x, int y)
 {
-    const int dx = x-g->player_x, dy = y-g->player_y;
-    return (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+    const int dx = x-g->miner.player_x, dy = y-g->miner.player_y;
+    const int distance = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+    if (!g->coop) return distance;
+    const int px = x-g->partner.player_x, py = y-g->partner.player_y;
+    const int other = (px < 0 ? -px : px) + (py < 0 ? -py : py);
+    return other < distance ? other : distance;
 }
 
 static void move_enemies(MiniBombersGame *game)
@@ -780,6 +835,12 @@ static void move_enemies(MiniBombersGame *game)
         enemy->y += move_y;
     }
     check_enemy_contact(game);
+    if (game->coop)
+    {
+        mini_bombers_swap_miners(game);
+        check_enemy_contact(game);
+        mini_bombers_swap_miners(game);
+    }
 }
 
 static bool reduce_timer(uint16_t *timer, uint32_t elapsed_ms)
@@ -792,11 +853,17 @@ static bool reduce_timer(uint16_t *timer, uint32_t elapsed_ms)
 bool mini_bombers_game_update(MiniBombersGame *game, uint32_t elapsed_ms)
 {
     if (game->status != MINI_BOMBERS_PLAYING) return false;
-    bool changed = reduce_timer(&game->invulnerable_ms, elapsed_ms);
-    if (game->dig_ms)
+    bool changed = reduce_timer(&game->miner.invulnerable_ms, elapsed_ms);
+    if (game->miner.dig_ms)
     {
-        game->dig_ms = elapsed_ms >= game->dig_ms ? 0 : game->dig_ms-elapsed_ms;
+        game->miner.dig_ms = elapsed_ms >= game->miner.dig_ms ? 0 : game->miner.dig_ms-elapsed_ms;
         changed = true;
+    }
+    if (game->coop)
+    {
+        changed |= reduce_timer(&game->partner.invulnerable_ms, elapsed_ms);
+        uint8_t *dig = &game->partner.dig_ms;
+        *dig = elapsed_ms >= *dig ? 0 : *dig-elapsed_ms;
     }
     game->flame_elapsed_ms = (uint16_t)(game->flame_elapsed_ms + elapsed_ms);
     while (game->flame_elapsed_ms >= FLAME_TICK_MS)

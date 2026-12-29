@@ -18,8 +18,8 @@ def find_port(pattern: str) -> Optional[str]:
     return ports[0] if ports else None
 
 
-def open_serial(port: str, baud: int) -> int:
-    fd = os.open(port, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+def open_serial(port: str, baud: int, telemetry: bool = False) -> int:
+    fd = os.open(port, (os.O_RDWR if telemetry else os.O_RDONLY) | os.O_NOCTTY | os.O_NONBLOCK)
     tty.setraw(fd)
     attributes = termios.tcgetattr(fd)
     speed = getattr(termios, f"B{baud}")
@@ -34,6 +34,8 @@ def main() -> int:
     parser.add_argument("--port", default="/dev/cu.usbmodem*")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--log", required=True)
+    parser.add_argument("--mini-bombers", action="store_true",
+                        help="Request one co-op telemetry report per second")
     args = parser.parse_args()
 
     os.makedirs(os.path.dirname(os.path.abspath(args.log)), exist_ok=True)
@@ -54,7 +56,8 @@ def main() -> int:
                         continue
 
                     try:
-                        fd = open_serial(port, args.baud)
+                        fd = open_serial(port, args.baud, args.mini_bombers)
+                        next_report = 0.0
                     except OSError:
                         time.sleep(0.2)
                         continue
@@ -64,6 +67,9 @@ def main() -> int:
                     print(f"[capture] Connected to {port}; logging to {args.log}", flush=True)
 
                 try:
+                    if args.mini_bombers and time.monotonic() >= next_report:
+                        os.write(fd, b"t")
+                        next_report = time.monotonic() + 1
                     readable, _, _ = select.select([fd], [], [], 0.5)
                     if not readable:
                         continue

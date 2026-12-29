@@ -110,6 +110,7 @@ static bool activate(
     }
 
     manager->active_slot = slot;
+    manager->generation++;
     manager->redraw_requested = true;
 
     const char *action = restart

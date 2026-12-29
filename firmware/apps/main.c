@@ -6,10 +6,16 @@
 
 #include "common/logger.h"
 #include "app_manager.h"
+#include "render_service.h"
 #include "app_registry.h"
 #include "input_events.h"
 #include "launcher_app.h"
 #include "network_service.h"
+#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
+#include "mini_bombers_app.h"
+#include "pico/stdio_usb.h"
+#include <stdio.h>
+#endif
 #if APP_ENABLE_SSH
 #include "ssh_service.h"
 #endif
@@ -34,6 +40,102 @@ static StaticTask_t ui_task_storage;
 static StackType_t ui_task_stack[UI_TASK_STACK_DEPTH];
 static AppManager manager;
 static DisplaySurface *surface;
+
+#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
+#if APP_COOP_SELFTEST
+#include "coop_selftest.inc"
+#endif
+// One report per USB request. No background stream when the reader stops.
+static void poll_game_stats(uint32_t now, uint32_t elapsed, RenderResult result)
+{
+    static uint32_t last, frames, worst, gap, pending, stalls;
+    static uint32_t moving_ms, render_max, worker_frames;
+    static bool stalled;
+    const Application *app = app_manager_active_application(&manager);
+    MiniBombersStats stats;
+    const bool active = (app == &mini_bombers_application || app == &mini_bombers_iso_application)
+        && mini_bombers_stats(manager.active_slot->state,&stats);
+    if (!active)
+    {
+        last = now;
+        frames = worst = gap = pending = stalls = moving_ms = render_max = worker_frames = 0;
+        stalled = false;
+    }
+    else
+    {
+        frames += result.presented;
+        worker_frames += result.presented && result.core == 1;
+        const uint32_t render_ms = result.duration_us/1000;
+        int x = manager.context.stick_x, y = manager.context.stick_y;
+        if (x*x+y*y > 400*400) moving_ms += elapsed;
+        if (render_ms > render_max) render_max = render_ms;
+        if (elapsed > worst) worst = elapsed;
+        if (stats.stale_ms > gap) gap = stats.stale_ms;
+        if (stats.pending > pending) pending = stats.pending;
+        if (stats.stalled && !stalled) stalls++;
+        stalled = stats.stalled;
+    }
+    if (!stdio_usb_connected()) return;
+#if APP_ENABLE_SMP
+    if (result.probe)
+        printf("ISO benchmark renderUs=%u\n",(unsigned)result.duration_us);
+#endif
+    const int command = getchar_timeout_us(0);
+#if APP_COOP_SELFTEST
+    if (command >= 0) test_command(command,now,app,active ? &stats : NULL);
+#endif
+    if (command == '3' || command == '4' || command == 'n' || command == 'o')
+    {
+        puts(network_service_peer_radio(command) ? "MB radio queued" : "MB radio unavailable");
+        return;
+    }
+    if (command == 'c')
+    {
+        const unsigned channel = network_service_cycle_peer_channel();
+        if (channel) printf("MB next host channel=%u\n",channel);
+        else puts("MB channel busy");
+        return;
+    }
+#if APP_ENABLE_SMP
+    if (command == 'b')
+    {
+        if (app != &launcher_application || !render_service_probe(&manager,
+            &mini_bombers_iso_application,mini_bombers_prepare_benchmark))
+            puts("ISO benchmark busy");
+        return;
+    }
+#endif
+    if (command == 'r')
+    {
+        printf("RENDER ui=%u worker=%d app=%s policy=%s\n",
+            get_core_num(),render_service_worker_core(),app ? app->name : "none",
+            APP_ENABLE_SMP && app && app->capture_render ? "snapshot" : "inline");
+        return;
+    }
+    if (command != 't') return;
+    if (!active) { puts("MB idle"); return; }
+    PeerDiagnostics radio = {0};
+    if (manager.context.network && manager.context.network->peer_diagnostics)
+        manager.context.network->peer_diagnostics(&radio);
+    printf("MB %s %s ms=%u frames=%u loopMax=%u tick=%u rx=%u gapMax=%u pendingMax=%u stalls=%u stalled=%u stickMs=%u renderMax=%u "
+        "tx=%u txErr=%u rxErr=%u pollMax=%u rxAge=%u sta=%d rejoins=%u core1Frames=%u sendMax=%u "
+        "channel=%u scanRssi=%d joinMs=%u firstPacketMs=%u "
+        "mode=%d initialMode=%d roam=%d rssi=%d rssiAge=%u rssiErr=%u\n",
+        stats.host ? "host" : "guest",stats.phase,(unsigned)(now-last),(unsigned)frames,
+        (unsigned)worst,(unsigned)stats.tick,(unsigned)stats.received,(unsigned)gap,
+        (unsigned)pending,(unsigned)stalls,(unsigned)stalled,
+        (unsigned)moving_ms,(unsigned)render_max,
+        (unsigned)radio.sent,(unsigned)radio.send_errors,(unsigned)radio.receive_errors,
+        (unsigned)radio.poll_max_ms,(unsigned)radio.rx_age_ms,radio.station_link,
+        (unsigned)radio.rejoin_attempts,(unsigned)worker_frames,(unsigned)radio.send_max_ms,
+        (unsigned)radio.channel,(int)radio.scan_rssi,
+        (unsigned)radio.join_ms,(unsigned)radio.first_packet_ms,
+        radio.radio_mode,radio.initial_mode,radio.roaming,radio.live_rssi,
+        (unsigned)radio.rssi_age_ms,(unsigned)radio.rssi_errors);
+    last = now;
+    frames = worst = gap = pending = stalls = moving_ms = render_max = worker_frames = 0;
+}
+#endif
 
 static void ui_task(void *parameter)
 {
@@ -63,12 +165,16 @@ static void ui_task(void *parameter)
             app_manager_handle_event(&manager, &events[i]);
         }
 
+#if APP_COOP_SELFTEST
+        test_stick(now_ms);
+#endif
         app_manager_update(&manager, elapsed_ms);
-        if (display_present_complete() && app_manager_render(&manager))
-        {
-            display_present_async(surface);
-        }
-
+#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
+        const RenderResult result = render_service_poll(&manager);
+        poll_game_stats(now_ms,elapsed_ms,result);
+#else
+        render_service_poll(&manager);
+#endif
         vTaskDelay(pdMS_TO_TICKS(5));
     }
 }
@@ -96,6 +202,20 @@ void vApplicationGetIdleTaskMemory(
     *stack_buffer = idle_task_stack;
     *stack_size = configMINIMAL_STACK_SIZE;
 }
+
+#if APP_ENABLE_SMP
+void vApplicationGetPassiveIdleTaskMemory(
+    StaticTask_t **task_buffer, StackType_t **stack_buffer,
+    configSTACK_DEPTH_TYPE *stack_size, BaseType_t index)
+{
+    (void)index;
+    static StaticTask_t storage;
+    static StackType_t stack[configMINIMAL_STACK_SIZE];
+    *task_buffer = &storage;
+    *stack_buffer = stack;
+    *stack_size = configMINIMAL_STACK_SIZE;
+}
+#endif
 
 void vApplicationGetTimerTaskMemory(
     StaticTask_t **task_buffer,
@@ -173,20 +293,24 @@ int main(void)
     }
 #endif
 
-    if (xTaskCreateStatic(
+    TaskHandle_t ui = xTaskCreateStatic(
             ui_task,
             "ui",
             UI_TASK_STACK_DEPTH,
             NULL,
             UI_TASK_PRIORITY,
             ui_task_stack,
-            &ui_task_storage) == NULL)
+            &ui_task_storage);
+    if (!ui || !render_service_start())
     {
         platform_rgb_led_set(32, 0, 0);
         LOG_ERROR("main", "UI task creation failed");
         return enter_usb_bootloader();
     }
 
+#if APP_ENABLE_SMP
+    vTaskCoreAffinitySet(ui, 1u);
+#endif
     platform_rgb_led_set(0, 24, 0);
     LOG_INFO("main", "application firmware initialized; starting FreeRTOS");
     vTaskStartScheduler();

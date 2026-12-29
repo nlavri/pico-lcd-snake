@@ -1,5 +1,6 @@
 add_executable(pico-apps
     main.c
+    system/render_service.c
     system/app_registry.c
 )
 

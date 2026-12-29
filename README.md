@@ -49,6 +49,22 @@ and Platformer Demo. See
 [docs/hardware/geeekpi-ep0172.md](docs/hardware/geeekpi-ep0172.md) for the pin
 map and implementation notes.
 
+The Pico 2 W EP-0172 preset uses FreeRTOS SMP. Both Mini Bombers views
+and Platformer can draw on Core 1 while input, networking and simulation
+continue on Core 0. Send `r` over USB serial for the current core assignments.
+The co-op `t` report includes `core1Frames` for the sampling interval.
+On the idle launcher, send `b` to time one fully explored isometric scene
+on Core 1. The USB result reports drawing time in microseconds, excluding
+LCD transfer. The benchmark frame is never sent to the panel.
+See [rendering and memory](docs/architecture/README.md#display-ownership).
+
+For a separate single-core comparison build, run
+
+```sh
+cmake --preset apps-pico2w-ep0172-debug -B build/apps-pico2w-single -DAPP_ENABLE_SMP=OFF
+cmake --build build/apps-pico2w-single
+```
+
 After the first flash, VS Code's Run and Debug panel provides two workflows:
 
 - `Pico: Upload via USB (no debug)` builds, uploads with `picotool`, and runs.
@@ -118,27 +134,49 @@ Bombs cover a circular area measured in map tiles. Rock blocks the blast,
 and the first layer of earth absorbs it.
 Both launcher entries share the simulation, shop, campaign and controls.
 Each launch starts a fresh mine. Only one game state is resident at a time.
-### Two-board movement test (EP-0172, Wi-Fi models)
+
+### Two-player co-op (EP-0172, Wi-Fi models)
 
 Open either Mini Bombers view on each board. On the first help screen,
 BTN1 still starts solo play. For a direct game, use these controls.
 
-1. Push **left** on one board to host. Wait for its four-digit PIN.
-2. Push **right** on the other to join. Tap all four digits, including any
-   leading zeros, then **ENTER**. **DEL** erases the last digit. Alternatively,
-   select a digit with left/right, change it with up/down and press **BTN1**.
+1. Push **left** on one board to host. Wait for its PIN.
+2. Push **right** on the other to join. In the Pico 2 W EP-0172 debug preset,
+   tap the single digit to join immediately, or use up/down and **BTN1**.
+   With four-digit pairing, tap all four digits including leading zeros,
+   then **ENTER**. **DEL** erases the last digit. The joystick selects a digit
+   with left/right and changes it with up/down.
 3. When connected, press **BTN1** on each board to ready up. Move the red
    host and blue guest with the joysticks. The two views can be different.
-4. **BTN2** leaves the session or cancels pairing. After an incorrect PIN,
+4. In the team shop, tap an upgrade or select it with up/down and press
+   **BTN1**. Both players spend the same cash and share all upgrades.
+   Press **BTN2** or tap the footer when finished. Both players must be ready.
+5. **BTN2** leaves the mine or cancels pairing. After an incorrect PIN,
    back out and choose Join again.
 
 The host runs a temporary Wi-Fi access point. No router is needed. The guest
 uses the first nearby MB-xxxx room it finds, so run one host at a time.
-The short PIN is intended for casual local play. Normal Wi-Fi is interrupted
+Single-digit pairing is for bench testing. Configure both boards with
+`-DAPP_COOP_QUICK_PIN=OFF` for the four-digit version. Normal Wi-Fi is interrupted
 during play and the firmware attempts to reconnect on exit.
 
-This arena tests movement only. Mining, bombs, monsters and scoring remain
-solo features. See `docs/architecture/mini-bombers-plan.md` for the roadmap.
+Both boards need the same co-op firmware. Dig with the joystick and press
+**BTN1** to plant a timed bomb. The team can have two bombs active. Blasts
+can trigger nearby bombs and hurt either miner. You share six lives, cash,
+explored terrain and treasure. Each miner respawns separately.
+
+The optional [two-board hardware self-test](docs/architecture/mini-bombers-plan.md#two-board-hardware-self-test)
+drives both Picos over USB, compares shared game state and tests recovery
+from a simulated packet outage.
+
+When your teammate leaves the screen, follow the arrow along the edge of
+the mine. It points toward the other miner in your current view and matches
+their color, red for the host or blue for the guest.
+
+Either miner can uncover and enter the exit to win. The host presses
+**BTN1** to open the next shop or retry after defeat. Cash, remaining lives
+and equipment carry over after a win. Defeat resets the team. If a board leaves the game,
+leave on the other board too and pair again to start a new session.
 
 The Temperature app samples the RP2040 internal sensor twice per second. Its
 large reading moves through a violet, blue, cyan, green, yellow, orange, and red

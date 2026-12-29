@@ -483,9 +483,7 @@ static AppResult demo_update(void *state_memory, uint32_t elapsed_ms)
 
 static void demo_render(const void *state_memory, DisplaySurface *surface)
 {
-    /* Render timing is diagnostic state owned by this transient app instance. */
-    PlatformerDemoState *state = (PlatformerDemoState *)state_memory;
-    const uint32_t started_us = platform_time_us();
+    const PlatformerDemoState *state = state_memory;
     const int scale_numerator = state->large_display ? 3 : 1;
     const int scale_denominator = state->large_display ? 2 : 1;
     const int tile_size = scale_world(
@@ -552,7 +550,19 @@ static void demo_render(const void *state_memory, DisplaySurface *surface)
         DISPLAY_COLOR_WHITE,
         RGB565(20, 25, 35));
 
-    state->last_render_us = platform_time_us() - started_us;
+}
+
+static bool capture_demo(const void *memory, void *snapshot, size_t capacity)
+{
+    if (capacity < sizeof(PlatformerDemoState)) return false;
+    *(PlatformerDemoState *)snapshot = *(const PlatformerDemoState *)memory;
+    return true;
+}
+
+static void demo_render_complete(void *memory, uint32_t duration_us)
+{
+    PlatformerDemoState *state = memory;
+    state->last_render_us = duration_us;
     if (state->last_render_us > state->maximum_render_us)
     {
         state->maximum_render_us = state->last_render_us;
@@ -581,4 +591,6 @@ const Application platformer_demo_application = {
     .handle_event = demo_handle_event,
     .update = demo_update,
     .render = demo_render,
+    .capture_render = capture_demo,
+    .render_complete = demo_render_complete,
 };

@@ -162,6 +162,7 @@ int main(void)
     assert(app_start_count == 1);
     assert(app_was_cleared_before_start);
     app_state->value = 99;
+    const uint32_t first_generation = manager.generation;
 
     send_button(&manager, INPUT_HOME);
     assert(app_manager_active_application(&manager) == &launcher);
@@ -170,6 +171,7 @@ int main(void)
     send_button(&manager, INPUT_A);
     assert(app_manager_active_application(&manager) == &test_app);
     assert(app_resume_count == 1);
+    assert(manager.generation != first_generation);
     assert(app_state->value == 99);
 
     send_button(&manager, INPUT_HOME);

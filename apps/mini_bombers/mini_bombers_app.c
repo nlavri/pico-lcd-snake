@@ -24,10 +24,10 @@ enum
 
 typedef struct MiniBombersAppState
 {
-    union {
-        MiniBombersGame game;
-        struct { Arena arena; UiTextInput keypad; bool touch_pin; };
-    };
+    MiniBombersGame game;
+    Arena arena;
+    UiTextInput keypad;
+    bool touch_pin;
     bool multiplayer;
     AppContext *context;
     uint32_t scenery_ms;
@@ -42,6 +42,21 @@ typedef struct MiniBombersAppState
 _Static_assert(
     sizeof(MiniBombersAppState) <= 8192,
     "Mini Bombers state must stay inside its 8 KiB budget");
+
+bool mini_bombers_stats(const void *memory, MiniBombersStats *stats)
+{
+    const MiniBombersAppState *s = memory;
+    if (!s->multiplayer) return false;
+    const Arena *a = &s->arena;
+    *stats = (MiniBombersStats){
+        .phase = !a->playing ? "lobby" : a->launching && a->shopping ? "launch" :
+            a->shopping ? (a->done ? "ready" : "shop") : "mine",
+        .host = a->host, .tick = a->tick, .received = a->link.received,
+        .stale_ms = a->stale, .stalled = a->stalled,
+        .pending = arena_pending(a),
+    };
+    return true;
+}
 
 static uint32_t game_random(void *context)
 {
@@ -99,7 +114,7 @@ static uint8_t direction_mask(MiniBombersDirection direction)
 static void stop_game(void *memory)
 {
     MiniBombersAppState *s = memory;
-    if (s->multiplayer && !s->arena.editing && !s->arena.busy)
+    if (s->multiplayer && (s->arena.discovering || (!s->arena.editing && !s->arena.busy)))
         s->context->network->peer_stop();
 }
 
@@ -113,6 +128,7 @@ static void start_link(MiniBombersAppState *s)
     Arena *a = &s->arena;
     a->editing = false;
     a->busy = !s->context->network->peer_start(a->host,a->pin);
+    if (!a->busy) a->discovering = false;
     a->link.status = PEER_STARTING;
 }
 
@@ -127,6 +143,39 @@ static AppResult mini_bombers_handle_event(
         Arena *a = &state->arena;
         if (event->action != INPUT_PRESSED && event->action != INPUT_REPEAT)
             return APP_RESULT_CONTINUE;
+        // Analog movement is sampled in update_view. Direction events and
+        // repeats must not force another expensive frame while waiting.
+        if (a->playing && !a->shopping &&
+            button_direction(event->button) != MINI_BOMBERS_DIRECTION_NONE)
+            return APP_RESULT_CONTINUE;
+        if (a->stalled && event->button != INPUT_B) return APP_RESULT_CONTINUE;
+        if (!a->stalled && a->playing && a->shopping)
+        {
+            if (event->action != INPUT_PRESSED || a->done) return APP_RESULT_CONTINUE;
+            const int count = MINI_BOMBERS_EQUIPMENT_COUNT;
+            if (event->button == INPUT_B || (event->button == INPUT_TOUCH &&
+                event->y >= state->context->display_height-50))
+                arena_action(a,&state->game);
+            else if (event->button == INPUT_UP || event->button == INPUT_DOWN)
+                state->shop_selection = (state->shop_selection +
+                    (event->button == INPUT_UP ? count-1 : 1)) % count;
+            else if (event->button == INPUT_A || event->button == INPUT_CLICK)
+                arena_buy(a,&state->game,state->shop_selection);
+            else if (event->button == INPUT_TOUCH)
+            {
+                const bool large = state->context->display_height >= 300;
+                const int y = event->y-(large ? 92 : 55);
+                const int height = large ? 52 : 31;
+                const int margin = large ? 24 : 6;
+                if (y >= 0 && y < height*count && y%height < height-6 &&
+                    event->x >= margin && event->x < state->context->display_width-margin)
+                {
+                    state->shop_selection = y/height;
+                    arena_buy(a,&state->game,state->shop_selection);
+                }
+            }
+            return APP_RESULT_REDRAW;
+        }
         if (event->button == INPUT_B && event->action == INPUT_PRESSED)
         {
             stop_game(state);
@@ -150,30 +199,34 @@ static AppResult mini_bombers_handle_event(
                     for (size_t i=0; i<pad->length; i++)
                         a->pin = a->pin*10 + pad->value[i]-'0';
                 }
-                if (result == UI_TEXT_INPUT_SUBMIT && pad->length == 4) start_link(state);
+                if (pad->length == PEER_PIN_DIGITS && (result == UI_TEXT_INPUT_SUBMIT ||
+                    (PEER_PIN_DIGITS == 1 && result == UI_TEXT_INPUT_CHANGED))) start_link(state);
                 return APP_RESULT_REDRAW;
             }
-            if (confirm && state->touch_pin && pad->length != 4) return APP_RESULT_CONTINUE;
+            if (confirm && state->touch_pin && pad->length != PEER_PIN_DIGITS)
+                return APP_RESULT_CONTINUE;
             if (state->touch_pin && button_direction(event->button) != MINI_BOMBERS_DIRECTION_NONE)
             {
-                for (size_t i=pad->length; i<4; i++) a->pin *= 10;
-                a->digit = pad->length % 4;
+                for (size_t i=pad->length; i<PEER_PIN_DIGITS; i++) a->pin *= 10;
+                a->digit = pad->length % PEER_PIN_DIGITS;
                 state->touch_pin = false;
             }
             static const int place[] = {1000,100,10,1};
-            const int unit = place[a->digit], old = a->pin/unit%10;
+            const int unit = place[4-PEER_PIN_DIGITS+a->digit], old = a->pin/unit%10;
             if (event->button == INPUT_UP || event->button == INPUT_DOWN)
                 a->pin += (((old+(event->button == INPUT_UP ? 1 : 9))%10)-old)*unit;
-            if (event->button == INPUT_LEFT) a->digit = (a->digit+3)%4;
-            if (event->button == INPUT_RIGHT) a->digit = (a->digit+1)%4;
-            if (!state->touch_pin)
+            if (event->button == INPUT_LEFT) a->digit = (a->digit+PEER_PIN_DIGITS-1)%PEER_PIN_DIGITS;
+            if (event->button == INPUT_RIGHT) a->digit = (a->digit+1)%PEER_PIN_DIGITS;
+            // A tap after joystick entry replaces the selected digit.
+            if (!state->touch_pin && PEER_PIN_DIGITS == 1) ui_text_input_clear(pad);
+            else if (!state->touch_pin)
             {
-                snprintf(pad->value,sizeof(pad->value),"%04u",a->pin);
-                pad->length = 4;
+                snprintf(pad->value,sizeof(pad->value),"%0*u",PEER_PIN_DIGITS,(unsigned)a->pin);
+                pad->length = PEER_PIN_DIGITS;
             }
             if (confirm) start_link(state);
         }
-        else if (confirm && a->link.status == PEER_LINKED) a->ready = true;
+        else if (confirm && a->link.status == PEER_LINKED) arena_action(a,&state->game);
         return APP_RESULT_REDRAW;
     }
     if (state->help_visible && state->help_to_shop && net && net->peer_start &&
@@ -182,10 +235,13 @@ static AppResult mini_bombers_handle_event(
     {
         const bool host = event->button == INPUT_LEFT;
         state->multiplayer = true;
+        state->paused = false;
+        state->help_visible = false;
         arena_init(&state->arena,host,0);
-        ui_pin_input_init(&state->keypad,4);
+        ui_pin_input_init(&state->keypad,PEER_PIN_DIGITS);
         state->touch_pin = true;
         if (host) start_link(state);
+        else if (net->peer_discover) state->arena.discovering = net->peer_discover();
         return APP_RESULT_REDRAW;
     }
     if (event->button == INPUT_TOUCH && event->action == INPUT_PRESSED)
@@ -335,10 +391,21 @@ static AppResult update_view(void *memory, uint32_t elapsed_ms, bool iso)
     if (state->multiplayer)
     {
         Arena *a = &state->arena;
-        const bool redraw = a->elapsed + elapsed_ms >= 33 && !a->editing && !a->busy;
-        arena_update(a,state->context->network,iso,state->context->stick_x,
+        const bool stalled = a->stalled;
+        const bool shopping = a->shopping;
+        const bool other_done = a->other_done;
+        const uint8_t receipt = a->receipt;
+        const uint32_t cash = state->game.cash;
+        const uint32_t tick = a->tick;
+        const PeerStatus status = a->link.status;
+        const bool playing = a->playing;
+        const uint16_t room = a->link.room;
+        arena_update(a,&state->game,state->context->network,iso,state->context->stick_x,
             state->context->stick_y,elapsed_ms);
-        return redraw ? APP_RESULT_REDRAW : APP_RESULT_CONTINUE;
+        if (a->playing) state->scenery_ms = a->tick*ARENA_TICK;
+        return stalled != a->stalled || shopping != a->shopping || other_done != a->other_done ||
+            receipt != a->receipt || cash != state->game.cash || tick != a->tick || status != a->link.status || playing != a->playing ||
+            room != a->link.room ? APP_RESULT_REDRAW : APP_RESULT_CONTINUE;
     }
     if (state->paused || state->help_visible || state->shop_visible ||
         state->game.status != MINI_BOMBERS_PLAYING)
@@ -740,6 +807,38 @@ static void draw_bomb(
         tile_size / 5, tile_size / 5, RGB565(246, 184, 67));
 }
 
+// Draw after actors and cliff blending. Keep a bright outline even
+// between pulses, and put the warning beside the miner at the top edge.
+static void bomb_warning(DisplaySurface *s, const MiniBombersGame *g,
+    const MiniBombersMiner *m, int cx, int head, int hud)
+{
+    if (cx < 0 || cx >= s->width || head > s->height || head < hud-32) return;
+    for (int i=0; i<MINI_BOMBERS_MAX_BOMBS; i++)
+    {
+        const MiniBombersBomb *b = &g->bombs[i];
+        if (!b->active || b->x != m->player_x || b->y != m->player_y) continue;
+        const int k = s->height >= 300 ? 2 : 1;
+        int y = head-12*k;
+        if (y < hud)
+        {
+            y = hud+1;
+            cx += cx < s->width/2 ? 10*k : -10*k;
+        }
+        const bool pulse = (b->fuse_ms/(b->fuse_ms < 500 ? 80 : 160))&1;
+        const DisplayColor rim = pulse ? RGB565(255,230,88) : RGB565(255,125,32);
+        const DisplayColor core = b->fuse_ms < 500 ? RGB565(215,32,28) : RGB565(26,17,28);
+        display_fill_rectangle(s,cx,y+2*k,2*k,2*k,rim);
+        display_fill_rectangle(s,cx+k,y+k,3*k,k,DISPLAY_COLOR_WHITE);
+        display_fill_rectangle(s,cx+2*k,y, k,3*k,rim);
+        display_fill_rectangle(s,cx-2*k,y+3*k,5*k,7*k,rim);
+        display_fill_rectangle(s,cx-3*k,y+4*k,7*k,5*k,rim);
+        display_fill_rectangle(s,cx-2*k,y+5*k,5*k,3*k,core);
+        display_fill_rectangle(s,cx-k,y+4*k,3*k,5*k,core);
+        display_fill_rectangle(s,cx-k,y+5*k,k,k,DISPLAY_COLOR_WHITE);
+        break;
+    }
+}
+
 static void draw_flame(
     DisplaySurface *surface,
     int x,
@@ -759,7 +858,7 @@ static void draw_flame(
     }
 }
 
-static void draw_pickaxe(DisplaySurface *s, const MiniBombersGame *g,
+static void draw_pickaxe(DisplaySurface *s, const MiniBombersMiner *g,
     int cx, int cy, int size)
 {
     if (!g->dig_ms) return;
@@ -916,13 +1015,6 @@ static void draw_enemy(
         }
 }
 
-static int step_left(const MiniBombersGame *g)
-{
-    // Finish the visual step early so the sprite settles before its next turn.
-    const int left = 256 - g->enemy_elapsed_ms*384/g->enemy_step_ms;
-    return left > 0 ? left : 0;
-}
-
 static void draw_center_message(
     DisplaySurface *surface,
     const char *title,
@@ -1030,7 +1122,7 @@ static void draw_shop(
     display_clear(surface, background);
     display_draw_text_with_font(
         surface, large ? 24 : 8, large ? 14 : 5,
-        "MINE EQUIPMENT SHOP",
+        state->multiplayer ? "TEAM EQUIPMENT SHOP" : "MINE EQUIPMENT SHOP",
         large ? DISPLAY_FONT_LARGE : DISPLAY_FONT_SMALL,
         heading, background);
 
@@ -1088,6 +1180,14 @@ static void draw_shop(
     const char *controls = large
         ? "UP/DOWN: SELECT   BTN1: BUY   BTN2: ENTER MINE"
         : "BTN1 BUY  BTN2 START";
+    if (state->multiplayer)
+    {
+        const Arena *a = &state->arena;
+        if (a->done) controls = "READY - WAITING FOR TEAMMATE";
+        else if (a->purchase != a->receipt && !a->host) controls = "BUYING...";
+        else controls = a->other_done ? "ALLY READY   BTN1 BUY   BTN2 READY" :
+            "UP/DOWN SELECT   BTN1 BUY   BTN2 READY";
+    }
     const DisplayFont controls_font = DISPLAY_FONT_TINY;
     const uint16_t controls_width = display_text_width(
         controls, controls_font);
@@ -1097,6 +1197,59 @@ static void draw_shop(
             ? (surface->width - controls_width) / 2 : 0,
         surface->height - (large ? 26 : 12),
         controls, controls_font, RGB565(190, 201, 207), background);
+}
+
+static DisplayColor miner_color(const MiniBombersMiner *miner)
+{
+    return miner->id ? RGB565(50,212,255) : RGB565(255,73,53);
+}
+
+// Intersect the ray from the local miner to the ally with the inset playfield.
+// The top-down camera stops at map edges, so its centre is not always the miner.
+static void draw_ally_pointer(DisplaySurface *s, int hud, const MiniBombersMiner *ally,
+    int x, int y, int target_x, int target_y)
+{
+    if (target_x >= 0 && target_x < s->width && target_y >= hud && target_y < s->height)
+        return;
+    const int dx = target_x-x, dy = target_y-y;
+    const int scale = s->height >= 300 ? 2 : 1;
+    const int inset = 7*scale;
+    const int right = s->width-inset, bottom = s->height-inset;
+    if (x < inset) x = inset;
+    if (x > right) x = right;
+    if (y < hud+inset) y = hud+inset;
+    if (y > bottom) y = bottom;
+    const int ax = abs(dx), ay = abs(dy);
+    const int w = dx < 0 ? x-inset : right-x;
+    const int h = dy < 0 ? y-hud-inset : bottom-y;
+    if (ax && (!ay || w*ay <= h*ax))
+    {
+        x += dx < 0 ? -w : w;
+        y += dy*w/ax;
+    }
+    else if (ay)
+    {
+        x += dx*h/ay;
+        y += dy < 0 ? -h : h;
+    }
+    else return;
+
+    // Rotate a small notched arrow using integer dot/cross products. The
+    // dark outline and light leading edge remain legible on rock and fog.
+    const int unit = ax > ay ? ax+3*ay/8 : ay+3*ax/8;
+    const DisplayColor tint = miner_color(ally);
+    for (int j=-6; j<=6; j++)
+        for (int i=-6; i<=6; i++)
+        {
+            const int forward = i*dx+j*dy;
+            const int side = abs(i*dy-j*dx);
+            const int front = forward+2*side;
+            const int back = 2*forward+side;
+            if (front > 6*unit || back < -5*unit || side > 4*unit) continue;
+            const DisplayColor color = front > 4*unit || back < -2*unit ?
+                RGB565(7,10,19) : forward >= 2*unit ? DISPLAY_COLOR_WHITE : tint;
+            display_fill_rectangle(s,x+i*scale,y+j*scale,scale,scale,color);
+        }
 }
 
 static void draw_top_down(const MiniBombersGame *game, DisplaySurface *surface,
@@ -1195,7 +1348,7 @@ static void draw_top_down(const MiniBombersGame *game, DisplaySurface *surface,
         if (game->enemies[i].alive)
         {
             const MiniBombersEnemy *enemy = &game->enemies[i];
-            const int left = step_left(game);
+            const int left = mini_bombers_step_left(game);
             const int screen_x = enemy->x * tile_size - camera_pixel_x -
                 enemy->dx*tile_size*left/256;
             const int screen_y = hud_height +
@@ -1213,17 +1366,27 @@ static void draw_top_down(const MiniBombersGame *game, DisplaySurface *surface,
             }
         }
     }
-    draw_miner(
-        surface,
-        player_world_x - camera_pixel_x,
-        hud_height + player_world_y - camera_pixel_y,
-        tile_size,
-        game->player_facing,
-        game->facing_y,
-        game->player_step,
-        game->invulnerable_ms > 0);
-    draw_pickaxe(surface,game,player_world_x-camera_pixel_x+tile_size/2,
-        hud_height+player_world_y-camera_pixel_y+tile_size/2,tile_size);
+    for (int i=game->coop; i>=0; i--)
+    {
+        const MiniBombersMiner *m = i ? &game->partner : &game->miner;
+        const int x = (m->player_x*256+m->offset_x)*tile_size/256-camera_pixel_x;
+        const int y = hud_height+(m->player_y*256+m->offset_y)*tile_size/256-camera_pixel_y;
+        draw_miner(surface,x,y,tile_size,m->player_facing,m->facing_y,
+            m->player_step,m->invulnerable_ms > 0);
+        draw_pickaxe(surface,m,x+tile_size/2,y+tile_size/2,tile_size);
+        if (game->coop) display_fill_rectangle(surface,x+2,y-2,tile_size-4,2,miner_color(m));
+    }
+    for (int i=game->coop; i>=0; i--)
+    {
+        const MiniBombersMiner *m = i ? &game->partner : &game->miner;
+        const int x = (m->player_x*256+m->offset_x)*tile_size/256-camera_pixel_x;
+        const int y = hud_height+(m->player_y*256+m->offset_y)*tile_size/256-camera_pixel_y;
+        if (i) draw_ally_pointer(surface,hud_height,m,
+            player_world_x-camera_pixel_x+tile_size/2,
+            hud_height+player_world_y-camera_pixel_y+tile_size/2,
+            x+tile_size/2,y+tile_size/2);
+        bomb_warning(surface,game,m,x+tile_size/2,y,hud_height);
+    }
 }
 
 // A diamond extends 2*h pixels horizontally and h vertically from its centre.
@@ -1253,6 +1416,17 @@ static int terrace(int col, int row, int h, unsigned level)
     return terrain < bank ? terrain : bank;
 }
 
+// Both miners follow the same continuous surface. Interpolate the four
+// surrounding heights, including the diagonal when crossing a riverbank.
+static int projected_walk_y(int x, int y, int h, unsigned level)
+{
+    const int u = x/256, v = y/256, fx = x%256, fy = y%256;
+    const int near = terrace(u,v,h,level)*(256-fx) + terrace(u+1,v,h,level)*fx;
+    const int far = terrace(u,v+1,h,level)*(256-fx) + terrace(u+1,v+1,h,level)*fx;
+    const int elevation = near*(256-fy) + far*fy;
+    return ((x+y)*h*256 - elevation + 32768)/65536;
+}
+
 static int relief(const MiniBombersGame *g, int col, int row, int h)
 {
     if (!mini_bombers_game_is_revealed(g, col, row)) return 0;
@@ -1263,6 +1437,30 @@ static int relief(const MiniBombersGame *g, int col, int row, int h)
         case MINI_BOMBERS_HIDDEN_EXIT:
         case MINI_BOMBERS_DIRT: return h + (int)(seed >> 30)*h/5;
         default: return 0;
+    }
+}
+
+// Most floor edges and shadows are narrow vertical strips. Clip once and
+// write the two pixels together, even when the camera is between tiles.
+static inline void iso_column(DisplaySurface *s, int x, int y, int count,
+    uint16_t first, uint16_t rest)
+{
+    if (x+1 < 0 || x >= s->width || y >= s->height || y+count <= 0) return;
+    if (y < 0) { count += y; y = 0; first = rest; }
+    if (count > s->height-y) count = s->height-y;
+    if (x < 0 || x+1 == s->width)
+    {
+        int pos = y*s->width + (x < 0 ? 0 : x);
+        s->pixels[pos] = first;
+        for (int i=1; i<count; i++) s->pixels[pos+i*s->width] = rest;
+        return;
+    }
+    uint16_t *p = s->pixels + y*s->width + x;
+    p[0] = p[1] = first;
+    for (int i=1; i<count; i++)
+    {
+        p += s->width;
+        p[0] = p[1] = rest;
     }
 }
 
@@ -1280,6 +1478,10 @@ static void cliff_faces(DisplaySurface *s, int x, int y, int h, int depth,
         rock ? stone(key,92,light) : lit(151,93,48,light),
         rock ? stone(key,107,light) : lit(172,113,62,light),
     };
+    // Each stratum is two pixels wide. Emit its final colors once, without
+    // painting over the same pixels for the lip, shadow and fracture.
+    uint16_t wire[7];
+    for (int i=0; i<7; i++) wire[i] = __builtin_bswap16(tones[i]);
     for (int side = 0; side < 2; side++)
     {
         const unsigned face = key ^ (side ? 0x9e3779b9u : 0u);
@@ -1287,6 +1489,7 @@ static void cliff_faces(DisplaySurface *s, int x, int y, int h, int depth,
         {
             const int xx = side ? x+2*i : x-2*i-2;
             const int top = y+h-1-i;
+            if (xx+1 < 0 || xx >= s->width || top >= s->height || top+depth <= 0) continue;
             int z = 0;
             for (unsigned layer = 0; z < depth; layer++)
             {
@@ -1297,24 +1500,77 @@ static void cliff_faces(DisplaySurface *s, int x, int y, int h, int depth,
                 if (end > depth) end = depth;
                 const int tone = (side ? 2 : 4) + (int)((grain >> 28)&1)
                     - (z >= depth/2);
-                display_fill_rectangle(s,xx,top+z,2,end-z,tones[tone]);
-                if (end-z >= 3)
+                const bool textured = end-z >= 3;
+                const int chip = textured ? z+1+(int)((grain>>17) % (end-z-2)) : -1;
+                const bool crack = textured && rock && (i+(int)(band>>27)+side)%5 == 0;
+                // Common case: an entire unbroken band is on screen.
+                // Paint the highlight, body and seam without branching per pixel.
+                if (textured && !crack && xx >= 0 && xx+1 < s->width &&
+                    top+z >= 0 && top+end <= s->height)
                 {
-                    display_fill_rectangle(s,xx,top+z,2,1,tones[tone+1]);
-                    display_fill_rectangle(s,xx,top+end-1,2,1,tones[0]);
-                    const int chip = 1 + (int)((grain >> 17) % (end-z-2));
-                    if (rock && (i+(int)(band>>27)+side)%5 == 0)
+                    uint16_t *p = s->pixels + (top+z)*s->width + xx;
+                    p[0] = p[1] = wire[tone+1];
+                    for (int k=z+1; k<end-1; k++)
                     {
-                        display_fill_rectangle(s,xx,top+z,1,chip,tones[0]);
-                        display_fill_rectangle(s,xx+1,top+z+chip,1,end-z-chip,tones[0]);
+                        p += s->width;
+                        p[0] = p[1] = wire[tone];
                     }
-                    else
-                        display_fill_rectangle(s,xx+(grain&1),top+z+chip,1,1,
-                            tones[(grain & 8) ? tone-1 : tone+1]);
+                    p[s->width] = p[s->width+1] = wire[0];
+                    s->pixels[(top+chip)*s->width+xx+(grain&1)] =
+                        wire[(grain & 8) ? tone-1 : tone+1];
+                    z = end;
+                    continue;
+                }
+                const int last = end < s->height-top ? end : s->height-top;
+                for (int k = z < -top ? -top : z; k < last; k++)
+                {
+                    int t = tone;
+                    if (textured && k == z) t++;
+                    if (textured && k == end-1) t = 0;
+                    uint16_t left = wire[t], right = left;
+                    if (crack)
+                    {
+                        if (k < chip) left = wire[0];
+                        else right = wire[0];
+                    }
+                    else if (k == chip)
+                    {
+                        const uint16_t fleck = wire[(grain & 8) ? tone-1 : tone+1];
+                        if (grain & 1) right = fleck;
+                        else left = fleck;
+                    }
+                    uint16_t *row = s->pixels + (top+k)*s->width;
+                    if (xx >= 0) row[xx] = left;
+                    if (xx+1 < s->width) row[xx+1] = right;
                 }
                 z = end;
             }
         }
+    }
+}
+
+// Most tile tops are wholly visible. Paint rim and interior in one pass
+// and reserve general rectangle clipping for tiles crossing a screen edge.
+static inline void tile_top(DisplaySurface *s, int x, int y, int h,
+    DisplayColor rim, DisplayColor base, bool inside)
+{
+    if (!inside)
+    {
+        diamond(s,x,y,h,rim);
+        diamond(s,x,y,h-1,base);
+        return;
+    }
+    const uint16_t edge = __builtin_bswap16(rim);
+    const uint16_t fill = __builtin_bswap16(base);
+    for (int i=0; i<h; i++)
+    {
+        const int half = 2*i+1;
+        uint16_t *a = s->pixels + (y-h+i)*s->width + (x-half);
+        uint16_t *b = s->pixels + (y+h-1-i)*s->width + (x-half);
+        a[0] = a[1] = b[0] = b[1] = edge;
+        for (int k=2; k<2*half-2; k++)
+            a[k] = b[k] = fill;
+        a[2*half-2] = a[2*half-1] = b[2*half-2] = b[2*half-1] = edge;
     }
 }
 
@@ -1335,12 +1591,16 @@ static void iso_tile(DisplaySurface *s, const MiniBombersGame *g,
     const DisplayColor right = rock ? stone(key,32,light) : lit(23,21,28,light);
     if (rock || dirt)
         cliff_faces(s,x,y-rise,h,depth,rock,key,light);
-    else for (int i = 0; i < h; i++)
+    else
     {
-        const int top = y+i-rise;
-        const int lx = x-2*h+2*i, rx = x+2*h-2*i-2;
-        display_fill_rectangle(s, lx, top, 2, depth, lit(47,39,35,light));
-        display_fill_rectangle(s, rx, top, 2, depth, right);
+        const uint16_t left_wire = __builtin_bswap16(lit(47,39,35,light));
+        const uint16_t right_wire = __builtin_bswap16(right);
+        for (int i = 0; i < h; i++)
+        {
+            const int top = y+i-rise;
+            iso_column(s,x-2*h+2*i,top,depth,left_wire,left_wire);
+            iso_column(s,x+2*h-2*i-2,top,depth,right_wire,right_wire);
+        }
     }
     y -= rise;
     if (tile == MINI_BOMBERS_LAKE || tile == MINI_BOMBERS_FALL_POOL)
@@ -1359,8 +1619,8 @@ static void iso_tile(DisplaySurface *s, const MiniBombersGame *g,
     const DisplayColor shade = rock ? stone(key,47,light) :
         dirt ? lit(89,49,30,light) : lit(51,46,46,light);
     const bool road = tile == MINI_BOMBERS_TARMAC;
-    diamond(s, x, y, h, rim);
-    diamond(s, x, y, h-1, base);
+    const bool inside = x >= 2*h && x+2*h <= s->width && y >= h && y+h <= s->height;
+    tile_top(s,x,y,h,rim,base,inside);
     // Stable world-space chips, cracks and small ore veins.
     for (int i = 0; i < 2*h; i++)
     {
@@ -1368,9 +1628,18 @@ static void iso_tile(DisplaySurface *s, const MiniBombersGame *g,
         const int dy = (int)((seed >> 16) % (2*h-5)) - h + 2;
         const int span = 2*(h - (dy < 0 ? -dy : dy) - 1);
         const int dx = (int)((seed >> 8) % (2*span-2)) - span;
-        display_fill_rectangle(s, x+dx, y+dy, 1+(seed & 3), 1, shade);
-        if (i % 3 == 0)
-            display_fill_rectangle(s, x+dx, y+dy-1, 2, 1, rim);
+        if (inside)
+        {
+            uint16_t *p = s->pixels + (y+dy)*s->width + (x+dx);
+            for (unsigned j=0; j<1+(seed&3); j++) p[j] = __builtin_bswap16(shade);
+            if (i%3 == 0) p[-s->width] = p[1-s->width] = __builtin_bswap16(rim);
+        }
+        else
+        {
+            display_fill_rectangle(s, x+dx, y+dy, 1+(seed & 3), 1, shade);
+            if (i % 3 == 0)
+                display_fill_rectangle(s, x+dx, y+dy-1, 2, 1, rim);
+        }
     }
     if (road)
         draw_track(s,g,x,y,h,col,row,light,true,key);
@@ -1386,8 +1655,8 @@ static void iso_tile(DisplaySurface *s, const MiniBombersGame *g,
         {
             const int edge = side ? x+2*i : x-2*i-2;
             const int width = length < h-i ? length : h-i;
-            display_fill_rectangle(s, edge, y-h+i, 2, width, lit(28,24,32,light));
-            display_fill_rectangle(s, edge, y-h+i, 2, 1, RGB565(13,11,18));
+            iso_column(s,edge,y-h+i,width,__builtin_bswap16(RGB565(13,11,18)),
+                __builtin_bswap16(lit(28,24,32,light)));
         }
     }
     if (rock)
@@ -1440,7 +1709,7 @@ static void iso_tile(DisplaySurface *s, const MiniBombersGame *g,
     }
 }
 
-static void draw_ranger(const MiniBombersGame *g, DisplaySurface *s,
+static void draw_ranger(const MiniBombersMiner *g, DisplaySurface *s,
     int cx, int cy, int h);
 
 // The LCD buffer stores RGB565 high byte first. Blend the two packed
@@ -1467,15 +1736,18 @@ static void draw_isometric(const MiniBombersGame *g, DisplaySurface *s,
     const int radius = h >= 10 ? 20 : 10;
     const int width = radius*2;
     const int origin = (cy-radius*9/5)*s->width + cx-radius;
-    const int player_row = g->player_x + g->player_y;
+    const int player_row = g->miner.player_x + g->miner.player_y;
     bool saved = false;
     const int ox = cx - (px - py) * (2*h) / 256;
-    // Interpolate the camera height along the same grid edge as the walk.
-    const int u = px/256, v = py/256;
-    const int z = terrace(u,v,h,g->level);
-    const int oy = cy - (px + py) * h / 256 + z +
-        ((terrace(u+1,v,h,g->level)-z)*(px%256) +
-         (terrace(u,v+1,h,g->level)-z)*(py%256))/256;
+    const int oy = cy - projected_walk_y(px,py,h,g->level);
+    const MiniBombersMiner *p = &g->partner;
+    int ally_x = 0, ally_y = 0;
+    if (g->coop)
+    {
+        const int x = p->player_x*256+p->offset_x, y = p->player_y*256+p->offset_y;
+        ally_x = ox+(x-y)*2*h/256;
+        ally_y = oy+projected_walk_y(x,y,h,g->level);
+    }
     display_clear(s, RGB565(6,9,17));
     // Paint back to front. On each diagonal x+y is constant and x-y
     // advances by two. Skip entire rows and columns outside the viewport.
@@ -1527,7 +1799,7 @@ static void draw_isometric(const MiniBombersGame *g, DisplaySurface *s,
                 const MiniBombersEnemy *e = &g->enemies[i];
                 if (e->alive && e->x == col && e->y == row)
                 {
-                    const int left = step_left(g);
+                    const int left = mini_bombers_step_left(g);
                     const int dz = terrace(col,row,h,g->level) -
                         terrace(col-e->dx,row-e->dy,h,g->level);
                     const int xx = x-(e->dx-e->dy)*2*h*left/256;
@@ -1537,9 +1809,11 @@ static void draw_isometric(const MiniBombersGame *g, DisplaySurface *s,
                 }
             }
         }
+        if (g->coop && sum == p->player_x+p->player_y)
+            draw_ranger(p,s,ally_x,ally_y,h);
         if (sum == player_row)
         {
-            draw_ranger(g,s,cx,cy,h);
+            draw_ranger(&g->miner,s,cx,cy,h);
             for (int j = 0; j < width; j++)
                 memcpy(behind+j*width,s->pixels+origin+j*s->width,width*sizeof(uint16_t));
             saved = true;
@@ -1556,9 +1830,16 @@ static void draw_isometric(const MiniBombersGame *g, DisplaySurface *s,
             blend_cover((uint8_t *)(s->pixels+origin+j*s->width+i),
                 (const uint8_t *)(behind+j*width+i),weight);
         }
+    const int height = h >= 10 ? 32 : 16;
+    if (g->coop)
+    {
+        draw_ally_pointer(s,hud,p,cx,cy-height/2,ally_x,ally_y-height/2);
+        bomb_warning(s,g,p,ally_x,ally_y-height,hud);
+    }
+    bomb_warning(s,g,&g->miner,cx,cy-height,hud);
 }
 
-static void draw_ranger(const MiniBombersGame *g, DisplaySurface *s,
+static void draw_ranger(const MiniBombersMiner *g, DisplaySurface *s,
     int cx, int cy, int h)
 {
     diamond(s, cx, cy, h/2, RGB565(20,18,26));
@@ -1599,8 +1880,9 @@ static void draw_ranger(const MiniBombersGame *g, DisplaySurface *s,
                 case 'W': color = RGB565(255,255,214); break;
                 case 's': color = RGB565(239,169,102); break;
                 case 'b': color = RGB565(92,54,36); break;
-                case 'R': color = RGB565(242,86,46); break;
-                case 'r': color = g->invulnerable_ms ? RGB565(37,194,214) : RGB565(151,28,30); break;
+                case 'R': color = g->id ? RGB565(61,218,254) : RGB565(242,86,46); break;
+                case 'r': color = g->invulnerable_ms ? RGB565(230,235,216) :
+                    g->id ? RGB565(25,145,215) : RGB565(151,28,30); break;
                 case 'a': color = RGB565(121,143,156); break;
                 case 'A': color = RGB565(230,235,216); break;
                 default: color = RGB565(21,15,22); break;
@@ -1624,7 +1906,7 @@ static void arena_text(DisplaySurface *s, int y, const char *text, DisplayColor 
         text,font,color,RGB565(12,15,23));
 }
 
-static void draw_arena(const MiniBombersAppState *state, DisplaySurface *s, bool iso)
+static void draw_arena(const MiniBombersAppState *state, DisplaySurface *s)
 {
     const Arena *a = &state->arena;
     const DisplayColor gold = RGB565(252,193,78), cyan = RGB565(78,225,230);
@@ -1634,19 +1916,20 @@ static void draw_arena(const MiniBombersAppState *state, DisplaySurface *s, bool
     if (!a->playing)
     {
         arena_text(s,12*k,a->host ? "HOST  /  RED MINER" : "JOIN  /  BLUE MINER",gold);
-        if (a->host && !a->link.room) snprintf(line,sizeof(line),"PIN   ----");
-        else snprintf(line,sizeof(line),"PIN   %04u",a->host ? a->link.pin : a->pin);
+        if (a->host && !a->link.room) strcpy(line,PEER_PIN_DIGITS == 1 ? "PIN   -" : "PIN   ----");
+        else snprintf(line,sizeof(line),"PIN   %0*u",PEER_PIN_DIGITS,(unsigned)(a->host ? a->link.pin : a->pin));
         if (a->editing)
         {
             if (state->touch_pin)
             {
-                strcpy(line,"PIN   ____");
+                strcpy(line,PEER_PIN_DIGITS == 1 ? "PIN   _" : "PIN   ____");
                 memcpy(line+6,state->keypad.value,state->keypad.length);
             }
             arena_text(s,25*k,line,DISPLAY_COLOR_WHITE);
             if (!state->touch_pin)
             {
                 char caret[] = "          ";
+                caret[6+PEER_PIN_DIGITS] = '\0';
                 caret[6+a->digit] = '^';
                 arena_text(s,35*k,caret,cyan);
             }
@@ -1677,61 +1960,36 @@ static void draw_arena(const MiniBombersAppState *state, DisplaySurface *s, bool
         arena_text(s,s->height-16*k,"BTN2 BACK",gold);
         return;
     }
-    const int cx = s->width/2, cy = s->height/2+6*k;
-    const int unit = (iso ? 10 : 12)*k;
-    for (int row=-4; row<=4; row++)
-        for (int col=-6; col<=6; col++)
-        {
-            const int x = cx + (iso ? col-row : col)*unit;
-            const int y = cy + (iso ? (col+row)*unit/2 : row*unit);
-            const DisplayColor c = (col+row)&1 ? RGB565(65,59,61) : RGB565(73,66,66);
-            if (iso) diamond(s,x,y,unit/2,c);
-            else display_fill_rectangle(s,x-unit/2,y-unit/2,unit-1,unit-1,c);
-        }
-    for (int i=0; i<2; i++)
-    {
-        const ArenaMiner *m = &a->players[i];
-        const int x = cx + (iso ? m->x-m->y : m->x)*unit/256;
-        const int y = cy + (iso ? (m->x+m->y)*unit/512 : m->y*unit/256);
-        const int dx = iso ? m->dx-m->dy : m->dx;
-        const int dy = iso ? m->dx+m->dy : m->dy;
-        const MiniBombersDirection dir = abs(dx)>abs(dy) ?
-            (dx<0 ? MINI_BOMBERS_DIRECTION_LEFT : MINI_BOMBERS_DIRECTION_RIGHT) :
-            (dy<0 ? MINI_BOMBERS_DIRECTION_UP : MINI_BOMBERS_DIRECTION_DOWN);
-        diamond(s,x,y+2*k,4*k,i ? cyan : RGB565(245,65,41));
-        draw_miner(s,x-6*k,y-9*k,12*k,dir,0,m->step/3,i);
-        display_fill_rectangle(s,x-3*k,y-10*k,6*k,2*k,i ? cyan : RGB565(245,65,41));
-    }
-    snprintf(line,sizeof(line),"P%u   %s   RX %lu   BTN2 LEAVE",a->host ? 1 : 2,
-        a->host ? "RED" : "BLUE",(unsigned long)a->link.received);
-    arena_text(s,3*k,line,a->host ? gold : cyan);
 }
 
 static void render_view(const MiniBombersAppState *state,
     DisplaySurface *surface, bool iso)
 {
-    if (state->multiplayer)
+    if (state->multiplayer && !state->arena.playing)
     {
-        draw_arena(state,surface,iso);
+        draw_arena(state,surface);
         return;
     }
-    if (state->help_visible)
+    if (!state->multiplayer && state->help_visible)
     {
         const NetworkServiceApi *net = state->context->network;
         draw_help(surface, iso, state->help_to_shop && net && net->peer_start &&
             state->context->analog_stick);
         return;
     }
-    if (state->shop_visible)
+    if (state->shop_visible || (state->multiplayer && state->arena.shopping))
     {
         draw_shop(surface, state);
+        if (state->multiplayer && state->arena.stalled)
+            draw_center_message(surface,state->arena.link.status == PEER_WAITING ?
+            "NO PACKETS" : "SYNCING","BTN2 LEAVE");
         return;
     }
     const MiniBombersGame *game = &state->game;
     const bool large = surface->height >= 300;
     const int hud_height = large ? 40 : 27;
-    const int px = game->player_x*256 + game->offset_x;
-    const int py = game->player_y*256 + game->offset_y;
+    const int px = game->miner.player_x*256 + game->miner.offset_x;
+    const int py = game->miner.player_y*256 + game->miner.offset_y;
     const unsigned frame = state->scenery_ms / 90;
     if (iso)
         draw_isometric(game, surface, hud_height, large ? 11 : 6, px, py, frame);
@@ -1748,7 +2006,21 @@ static void render_view(const MiniBombersAppState *state,
             diamond(surface, x, hud_height-2, 2, RGB565(250,203,106));
     }
     char status[80];
-    if (large)
+    if (game->coop)
+    {
+        const int dx = game->partner.player_x-game->miner.player_x;
+        const int dy = game->partner.player_y-game->miner.player_y;
+        snprintf(status,sizeof(status),"%s  L%u  TEAM:%u  $%lu  GEMS:%u",
+            game->miner.id ? "BLUE" : "RED",game->level,game->lives,
+            (unsigned long)game->cash,game->treasures_remaining);
+        display_draw_text_with_font(surface,4,3,status,large ? DISPLAY_FONT_SMALL : DISPLAY_FONT_TINY,
+            game->miner.id ? RGB565(68,224,255) : RGB565(255,129,100),RGB565(22,27,34));
+        snprintf(status,sizeof(status),"ALLY %+d,%+d   BTN1 BOMB   BTN2 LEAVE",
+            iso ? dx-dy : dx,iso ? dx+dy : dy);
+        display_draw_text_with_font(surface,4,large ? 21 : 15,status,DISPLAY_FONT_TINY,
+            DISPLAY_COLOR_WHITE,RGB565(22,27,34));
+    }
+    else if (large)
     {
         snprintf(
             status, sizeof(status),
@@ -1788,7 +2060,15 @@ static void render_view(const MiniBombersAppState *state,
             RGB565(183, 194, 200), RGB565(22, 27, 34));
     }
 
-    if (state->paused)
+    if (game->coop && state->arena.stalled)
+        draw_center_message(surface,state->arena.link.status == PEER_WAITING ?
+            "NO PACKETS" : "SYNCING","BTN2 LEAVE");
+    else if (game->coop && game->status != MINI_BOMBERS_PLAYING)
+    {
+        draw_center_message(surface,game->status == MINI_BOMBERS_WON ? "MINE CLEARED!" : "TEAM OUT OF LIVES",
+            state->arena.host ? "BTN1 CONTINUE" : "WAITING FOR HOST");
+    }
+    else if (state->paused)
     {
         draw_center_message(surface, "PAUSED", "BTN1 HELP  BTN2 RESUME");
     }
@@ -1800,6 +2080,50 @@ static void render_view(const MiniBombersAppState *state,
     {
         draw_center_message(surface, "OUT OF LIVES", "BTN1 TO TRY AGAIN");
     }
+}
+
+static bool capture_game(const void *memory, void *snapshot, size_t capacity)
+{
+    const MiniBombersAppState *state = memory;
+    // Help and pairing consult the live app context and keyboard theme.
+    if (capacity < sizeof(*state) || state->help_visible ||
+        (state->multiplayer && !state->arena.playing)) return false;
+    MiniBombersAppState *copy = snapshot;
+    *copy = *state;
+    copy->context = NULL;
+    copy->game.random_source = NULL;
+    copy->game.random_context = NULL;
+    if (copy->multiplayer) arena_preview(&copy->arena,&copy->game);
+    return true;
+}
+
+// Fixed co-op scene, with no live match, platform RNG or network dependency.
+static uint32_t benchmark_random(void *ctx)
+{
+    uint32_t *seed = ctx;
+    *seed = *seed*1664525u+1013904223u;
+    return *seed;
+}
+
+bool mini_bombers_prepare_benchmark(void *snapshot, size_t capacity)
+{
+    MiniBombersAppState *state = snapshot;
+    if (capacity < sizeof(*state)) return false;
+    memset(state,0,sizeof(*state));
+    MiniBombersGame *g = &state->game;
+    uint32_t seed = 1245;
+    mini_bombers_game_init(g,benchmark_random,&seed);
+    g->random_context = NULL;
+    g->random_source = NULL;
+    memset(g->revealed,0xff,sizeof(g->revealed));
+    g->coop = true;
+    g->miner.player_x = 48;
+    g->miner.player_y = 32;
+    g->partner = g->miner;
+    g->partner.id = 1;
+    g->partner.player_x = 51;
+    state->multiplayer = state->arena.playing = true;
+    return true;
 }
 
 static void mini_bombers_render(const void *state, DisplaySurface *surface)
@@ -1819,6 +2143,7 @@ const Application mini_bombers_iso_application = {
     .state_policy = APP_STATE_TRANSIENT,
     .start = mini_bombers_start,
     .stop = stop_game,
+    .capture_render = capture_game,
     .handle_event = mini_bombers_handle_event,
     .update = iso_update,
     .render = iso_render,
@@ -1833,6 +2158,7 @@ const Application mini_bombers_application = {
     .pause = NULL,
     .resume = NULL,
     .stop = stop_game,
+    .capture_render = capture_game,
     .handle_event = mini_bombers_handle_event,
     .update = mini_bombers_update,
     .render = mini_bombers_render,

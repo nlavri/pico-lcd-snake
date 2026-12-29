@@ -83,10 +83,24 @@ typedef struct MiniBombersEnemy
 
 typedef struct MiniBombersFlame
 {
-    int8_t x;
-    int8_t y;
-    uint8_t ticks;
+    uint16_t cell : 13;
+    uint16_t ticks : 3;
 } MiniBombersFlame;
+
+typedef struct MiniBombersMiner
+{
+    uint16_t invulnerable_ms;
+    int8_t player_x;
+    int8_t player_y;
+    uint8_t player_step;
+    uint8_t dig_ms;
+    int16_t offset_x, offset_y; // 256 units per cell, relative to its centre.
+    int16_t remainder_x, remainder_y;
+    uint16_t stride;
+    int8_t facing_x, facing_y;
+    MiniBombersDirection player_facing;
+    uint8_t id;
+} MiniBombersMiner;
 
 typedef struct MiniBombersGame
 {
@@ -96,17 +110,16 @@ typedef struct MiniBombersGame
     MiniBombersEnemy enemies[MINI_BOMBERS_MAX_ENEMIES];
     MiniBombersFlame flames[MINI_BOMBERS_MAX_FLAMES];
     uint16_t flame_count;
+    MiniBombersMiner miner, partner;
+    bool coop;
     MiniBombersRandomSource random_source;
     void *random_context;
     uint32_t cash;
     uint16_t bomb_fuse_ms;
-    uint16_t invulnerable_ms;
     uint16_t enemy_elapsed_ms;
     uint16_t enemy_step_ms;
     uint8_t enemy_turn;
     uint16_t flame_elapsed_ms;
-    int8_t player_x;
-    int8_t player_y;
     int8_t exit_x;
     int8_t exit_y;
     uint8_t lives;
@@ -115,16 +128,11 @@ typedef struct MiniBombersGame
     uint8_t blast_radius;
     uint8_t bomb_capacity;
     uint8_t level;
-    uint8_t player_step;
-    uint8_t dig_ms;
-    int16_t offset_x, offset_y; // 256 units per cell, relative to its centre.
-    int16_t remainder_x, remainder_y;
-    uint16_t stride;
-    int8_t facing_x, facing_y;
-    MiniBombersDirection player_facing;
     MiniBombersStatus status;
 } MiniBombersGame;
 
+int mini_bombers_step_left(const MiniBombersGame *game);
+void mini_bombers_swap_miners(MiniBombersGame *game);
 void mini_bombers_game_init(
     MiniBombersGame *game,
     MiniBombersRandomSource random_source,
@@ -136,6 +144,8 @@ bool mini_bombers_game_move(
     MiniBombersDirection direction);
 bool mini_bombers_game_place_bomb(MiniBombersGame *game);
 bool mini_bombers_walk(MiniBombersGame *game, int sx, int sy,
+    bool iso, uint32_t elapsed_ms);
+void mini_bombers_preview_walk(MiniBombersGame *snapshot, int sx, int sy,
     bool iso, uint32_t elapsed_ms);
 bool mini_bombers_game_update(MiniBombersGame *game, uint32_t elapsed_ms);
 bool mini_bombers_game_is_revealed(

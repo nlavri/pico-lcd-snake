@@ -91,13 +91,25 @@
       "cacheVariables": {
         "PICO_BOARD": "pico2_w",
         "APP_HARDWARE": "geeekpi_ep0172",
+        "APP_COOP_QUICK_PIN": "ON",
         "APP_DISPLAY_SPI_BAUDRATE": "75000000",
         "APP_ENABLE_PLATFORMER": "ON",
         "APP_ENABLE_SSH": "ON"
       }
+    },
+    {
+      "name": "apps-coop-selftest",
+      "inherits": "apps-pico2w-ep0172-debug",
+      "displayName": "Mini Bombers two-board USB self-test",
+      "binaryDir": "${sourceDir}/build/apps-coop-selftest",
+      "cacheVariables": { "APP_COOP_SELFTEST": "ON" }
     }
   ],
   "buildPresets": [
+    {
+      "name": "apps-coop-selftest",
+      "configurePreset": "apps-coop-selftest"
+    },
     {
       "name": "apps-pico-debug",
       "configurePreset": "apps-pico-debug"

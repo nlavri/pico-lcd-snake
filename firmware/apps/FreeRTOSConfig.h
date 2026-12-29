@@ -40,10 +40,17 @@
 #define configTIMER_QUEUE_LENGTH 8
 #define configTIMER_TASK_STACK_DEPTH 512
 
+#if APP_ENABLE_SMP
+#define configNUMBER_OF_CORES 2
+#define configUSE_CORE_AFFINITY 1
+#define configRUN_MULTIPLE_PRIORITIES 1
+#define configTIMER_SERVICE_TASK_CORE_AFFINITY 1u
+#else
 #define configNUMBER_OF_CORES 1
+#define configRUN_MULTIPLE_PRIORITIES 0
+#endif
 #define configNUM_CORES configNUMBER_OF_CORES
 #define configTICK_CORE 0
-#define configRUN_MULTIPLE_PRIORITIES 0
 #define configUSE_PASSIVE_IDLE_HOOK 0
 
 #if PICO_RP2350

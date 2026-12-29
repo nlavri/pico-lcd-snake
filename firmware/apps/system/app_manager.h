@@ -31,6 +31,7 @@ typedef struct AppManager
     AppContext context;
     DisplaySurface *surface;
     ManagedApplication *active_slot;
+    uint32_t generation;
     bool redraw_requested;
     bool launch_requested;
     bool restart_requested;

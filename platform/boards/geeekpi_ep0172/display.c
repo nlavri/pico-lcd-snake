@@ -179,19 +179,6 @@ static void lcd_initialize(void)
     sleep_ms(150);
 }
 
-static void clear_rgb565_buffer(DisplaySurface *target, DisplayColor color)
-{
-    uint8_t *bytes = (uint8_t *)target->pixels;
-    const uint8_t high_byte = (uint8_t)(color >> 8);
-    const uint8_t low_byte = (uint8_t)color;
-    const uint32_t pixel_count = (uint32_t)target->width * target->height;
-    for (uint32_t i = 0; i < pixel_count; i++)
-    {
-        bytes[i * 2] = high_byte;
-        bytes[i * 2 + 1] = low_byte;
-    }
-}
-
 #if !EP0172_NATIVE_FRAMEBUFFER
 static void expand_row(uint16_t row, uint8_t buffer_index)
 {
@@ -339,7 +326,7 @@ DisplaySurface *display_acquire_surface(void)
 
 void display_clear(DisplaySurface *target, DisplayColor color)
 {
-    clear_rgb565_buffer(target, color);
+    display_fill_rectangle(target, 0, 0, target->width, target->height, color);
 }
 
 void display_draw_point(

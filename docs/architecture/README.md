@@ -182,10 +182,24 @@ pico-lcd-snake/
     └── terminal/status snapshot ──┘
 ```
 
-FreeRTOS is configured with `configNUMBER_OF_CORES=1` and its scheduler is
-started on RP2040 core 0. Consequently the UI, network, SSH, CYW43 driver, and
-lwIP TCP/IP tasks all execute on core 0. Core 1 is not launched and remains
-available for later display, audio, or other measured performance work.
+The diagram above is the single-core RP2040 path. Pico 2 W with EP-0172
+defaults to FreeRTOS SMP. Set `APP_ENABLE_SMP=OFF` for the same single-core
+path on RP2350. The standalone Doom target has its own scheduler.
+
+| Owner | Work |
+| --- | --- |
+| Core 0 UI task | Input, app lifetime, simulation, snapshots, inline drawing, LCD submission |
+| Core 0 service tasks | CYW43, lwIP, UDP, SSH and timers |
+| Core 1 render task | Draw one immutable snapshot, then sleep |
+| SPI DMA | Read the completed surface while both CPUs can do other work |
+
+The UI, network and SSH tasks are pinned before scheduler startup. CYW43
+initializes from the network task and the SDK pins its asynchronous context
+to that core. The lwIP thread pins itself at entry. Idle tasks keep their
+kernel-managed affinities. Multiple priority levels can run concurrently.
+Only single-core builds set `PICO_FLASH_ASSUME_CORE1_SAFE`. The SMP image
+uses the SDK FreeRTOS lockout in `flash_safe_execute` for preferences and
+Wi-Fi credentials.
 
 ## Application Model
 
@@ -223,6 +237,8 @@ typedef struct Application
     void (*render)(
         const void *state,
         DisplaySurface *surface);
+    bool (*capture_render)(const void *state, void *snapshot, size_t capacity);
+    void (*render_complete)(void *state, uint32_t duration_us);
 } Application;
 ```
 
@@ -289,15 +305,11 @@ Receive switch request
         ↓
 Pause persistent app or stop transient app
         ↓
-Wait for any submitted display transfer
-        ↓
-Discard queued foreground input
-        ↓
 Select its persistent slice or the shared transient slice
         ↓
 Call start() once, or resume() when already initialized
         ↓
-Render and submit its first frame
+Increment generation and request the first frame
 ```
 
 The application manager never switches applications from an interrupt or from
@@ -324,7 +336,7 @@ is responsible for serializing output from multiple tasks.
 - Own the active application and persistent state pool.
 - Dispatch input events to the active application.
 - Call `update()` using elapsed milliseconds rather than RTOS tick types.
-- Request a display surface, call `render()`, and submit the completed surface.
+- Poll the render service and submit completed frames without waiting for the worker.
 - Process launcher requests and the global return-to-launcher action.
 - Ensure only one foreground application is running at a time.
 - Never access GPIO, SPI, CYW43, or the ADC directly.
@@ -344,16 +356,42 @@ to the active application. Joystick click remains available to applications.
 
 ### Display Ownership
 
-- The UI task is the only task that renders or sends pixels to the LCD.
-- The platform display adapter owns the framebuffer and exposes one
-  `DisplaySurface` to that task.
-- Transfer submitted surfaces using blocking SPI initially.
-- A future DMA-backed display task can be introduced without changing app
-  callbacks because applications already render through `DisplaySurface`.
+The service has one 8 KiB aligned snapshot slot and a 12 KiB worker stack on
+SMP builds. The live app stays on Core 0. While drawing or DMA is busy, the
+manager coalesces redraw requests into a single dirty flag. When the display
+becomes free the UI captures the latest state. No stale frames queue up.
 
-One RGB565 framebuffer is used initially. The UI task cannot render into it
-while the display task is transferring it. This ownership protocol saves the
-64,800 bytes that a second 240 x 135 RGB565 buffer would require.
+1. Leave `capture_render` unset for inline rendering. To opt in, check
+   capacity, copy everything the draw callback reads, and remove references
+   to mutable services and live state. Return false for screens that need
+   those dependencies. Both paths use the same `render` callback.
+2. A task notification hands the snapshot and framebuffer to the worker.
+   Drawing must not mutate live state, submit DMA, call services or depend on
+   current input. Use `render_complete` for optional timing feedback on Core 0.
+3. A binary semaphore returns ownership. The UI discards completions from a
+   different activation generation, including restarts of the same app.
+   Switching can reuse the transient state immediately. A frame already in
+   DMA finishes before another renderer may write to the framebuffer.
+4. Mini Bombers opts in for the shop and mine in both projections. Help and
+   pairing stay inline. Platformer opts in for all frames. Other applications
+   retain the default inline policy.
+
+#### EP-0172 memory options
+
+The adapter reserves one native 480 × 320 RGB565 surface (300 KiB) on RP2350
+for the whole firmware. All applications reuse it. Calculator does not need
+a full frame intrinsically, but making it draw less does not release a static
+buffer. On RP2040 the adapter scales a 240 × 160 surface (75 KiB).
+
+The LCD retains previously written pixels. A future strip backend can set
+an address window and stream 480 × 80 bands (75 KiB each), or alternate two
+480 × 16 buffers (30 KiB total) to overlap drawing and DMA. Keep one snapshot
+for all bands of a frame. Add a clip rectangle and origin to the drawing API,
+adapt the global Paint font routines, and handle the ISO wall blend across
+band boundaries. Cull drawing outside each band to avoid repeating the whole
+scene. Compare the output against full-frame rendering. A full update still
+transfers 307,200 bytes. Static screens can instead send changed rectangles.
+Saving SRAM across apps requires replacing or sharing the full-frame storage.
 
 ### Network Service Task
 

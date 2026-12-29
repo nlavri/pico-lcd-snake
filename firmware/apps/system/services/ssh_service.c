@@ -138,9 +138,7 @@ static const SshServiceApi service_api = {
 #include "lwip/sockets.h"
 #include "mbedtls/platform.h"
 
-/* lwIP provides its own global errno while newlib exposes a task-local errno
- * macro. Socket callbacks must read lwIP's value directly. */
-extern int pico_lwip_errno __asm__("errno");
+#include "socket_errno.h"
 
 typedef union AllocationHeader
 {
@@ -824,13 +822,18 @@ bool ssh_service_start(void)
     }
 
 #if APP_SSH_PICO_W
-    return xTaskCreate(
+    TaskHandle_t task;
+    if (xTaskCreate(
         ssh_task,
         "ssh",
         SSH_TASK_STACK_DEPTH,
         NULL,
         SSH_TASK_PRIORITY,
-        NULL) == pdPASS;
+        &task) != pdPASS) return false;
+#if APP_ENABLE_SMP
+    vTaskCoreAffinitySet(task, 1u);
+#endif
+    return true;
 #else
     current_snapshot.status = SSH_STATUS_UNAVAILABLE;
     return true;
