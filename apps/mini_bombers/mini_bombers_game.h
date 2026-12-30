@@ -44,7 +44,30 @@ typedef enum MiniBombersTile
     MINI_BOMBERS_CRACK,
     MINI_BOMBERS_SEALED,
     MINI_BOMBERS_RELIC,
+    MINI_BOMBERS_BARE,
+    MINI_BOMBERS_BURNT_MARSH,
+    MINI_BOMBERS_CHARRED_LOGS,
 } MiniBombersTile;
+
+// Keep the persistent terrain in five bits and the fading ash in three.
+// No additional map or per-cell timers in the 8 KiB render snapshot.
+enum { MINI_BOMBERS_SCORCH_STEP = 32, MINI_BOMBERS_SCORCH_STAGES = 7 };
+_Static_assert(MINI_BOMBERS_CHARRED_LOGS < (int)MINI_BOMBERS_SCORCH_STEP, "terrain must fit");
+
+static inline MiniBombersTile mini_bombers_terrain(uint8_t cell)
+{
+    return (MiniBombersTile)(cell & (MINI_BOMBERS_SCORCH_STEP - 1));
+}
+
+static inline unsigned mini_bombers_scorch(uint8_t cell)
+{
+    return cell / MINI_BOMBERS_SCORCH_STEP;
+}
+
+static inline bool mini_bombers_mud(MiniBombersTile tile)
+{
+    return tile == MINI_BOMBERS_MARSH || tile == MINI_BOMBERS_BURNT_MARSH;
+}
 
 static inline bool mini_bombers_deep_water(MiniBombersTile tile)
 {
@@ -132,8 +155,10 @@ typedef struct MiniBombersGame
     MiniBombersEnemy enemies[MINI_BOMBERS_MAX_ENEMIES];
     MiniBombersFlame flames[MINI_BOMBERS_MAX_FLAMES];
     uint16_t flame_count;
+    uint16_t scorch_elapsed_ms;
     MiniBombersMiner miner, partner;
     bool coop;
+    uint8_t scorch_steps;
     MiniBombersRandomSource random_source;
     void *random_context;
     uint32_t cash;
@@ -171,7 +196,7 @@ static inline MiniBombersTile mini_bombers_visible_tile(const MiniBombersGame *g
         const int bank=x==0 ? 1 : MINI_BOMBERS_COLUMNS-2;
         if (mini_bombers_deep_water(g->tiles[y][bank])) return MINI_BOMBERS_STREAM;
     }
-    return g->tiles[y][x];
+    return mini_bombers_terrain(g->tiles[y][x]);
 }
 
 int mini_bombers_step_left(const MiniBombersGame *game);

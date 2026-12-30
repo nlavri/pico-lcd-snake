@@ -319,6 +319,9 @@ int main(void)
         m->miner=(MiniBombersMiner){.id=i,.player_x=10+i*10,.player_y=10,.tnt=2};
         m->partner=(MiniBombersMiner){.id=1-i,.player_x=20-i*10,.player_y=10,.tnt=2};
         m->tiles[10][11]=m->tiles[11][20]=MINI_BOMBERS_ROCK;
+        m->tiles[10][10]=MINI_BOMBERS_CAMPFIRE;
+        m->tiles[10][12]=MINI_BOMBERS_FUNGUS;
+        m->tiles[12][20]=MINI_BOMBERS_MARSH;
         memset(m->enemies,0,sizeof(m->enemies));
     }
     assert(arena_tnt(&a[0],3) && arena_tnt(&a[1],5));
@@ -333,7 +336,15 @@ int main(void)
     assert(g[0].miner.tnt==1 && g[0].partner.tnt==1);
     for (int i=0; i<55; i++) step(0);
     compare();
-    assert(g[0].tiles[10][11]==MINI_BOMBERS_FLOOR && g[1].tiles[11][20]==MINI_BOMBERS_FLOOR);
+    assert(mini_bombers_visible_tile(&g[0],11,10)==MINI_BOMBERS_BARE);
+    assert(mini_bombers_visible_tile(&g[1],20,11)==MINI_BOMBERS_BARE);
+    assert(mini_bombers_visible_tile(&g[1],10,10)==MINI_BOMBERS_CHARRED_LOGS);
+    assert(mini_bombers_visible_tile(&g[0],12,10)==MINI_BOMBERS_BARE);
+    assert(mini_bombers_visible_tile(&g[1],20,12)==MINI_BOMBERS_BURNT_MARSH);
+    assert(g[0].scorch_steps && g[1].scorch_steps);
+    for (int i=0;i<200;i++) step(0);
+    compare();
+    assert(!g[0].scorch_steps && g[1].tiles[10][10]==MINI_BOMBERS_CHARRED_LOGS);
     for (int i=0;i<2;i++) g[i].status = MINI_BOMBERS_WON;
     uint32_t balance = g[0].cash;
     arena_action(&a[0],&g[0]);

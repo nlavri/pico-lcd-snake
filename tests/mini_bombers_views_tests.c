@@ -832,6 +832,15 @@ static void check_row_ownership(unsigned width, unsigned height)
         g->partner.id = 1;
         g->partner.player_x++;
         g->bombs[0] = (MiniBombersBomb){400,g->miner.player_x,g->miner.player_y,true,0};
+        // Exercise scorch clipping and row ownership at viewport edges.
+        for (int dy=-8; dy<=8; dy+=2)
+            for (int dx=-10; dx<=10; dx+=2)
+            {
+                const int x=g->miner.player_x+dx, y=g->miner.player_y+dy;
+                if (x<=0 || x>=MINI_BOMBERS_COLUMNS-1 || y<=0 || y>=MINI_BOMBERS_ROWS-1) continue;
+                g->tiles[y][x]=(dx ? MINI_BOMBERS_BARE : MINI_BOMBERS_CHARRED_LOGS) |
+                    ((n%7+1)*MINI_BOMBERS_SCORCH_STEP);
+            }
         g->flame_count = 1;
         g->flames[0] = (MiniBombersFlame){g->miner.player_y*MINI_BOMBERS_COLUMNS+g->miner.player_x,3};
         for (int i=0; i<2; i++)
@@ -846,6 +855,43 @@ static void check_row_ownership(unsigned width, unsigned height)
     }
     free(fenced.pixels);
     free(full.pixels);
+}
+
+static void check_scorch_fade(const Application *app, int w, int h)
+{
+    AppContext context = {.display_width=w,.display_height=h};
+    void *state = calloc(1,app->state_size);
+    assert(app->start(state,&context));
+    press(app,state,INPUT_A,0,0);
+    press(app,state,INPUT_B,0,0);
+    MiniBombersGame *g = state;
+    memset(g->tiles,MINI_BOMBERS_FLOOR,sizeof(g->tiles));
+    memset(g->enemies,0,sizeof(g->enemies));
+    memset(g->revealed,255,sizeof(g->revealed));
+    g->miner.player_x=29;
+    g->miner.player_y=25;
+    g->tiles[25][32]=MINI_BOMBERS_CAMPFIRE;
+    g->tiles[25][33]=MINI_BOMBERS_FUNGUS;
+    g->tiles[24][32]=MINI_BOMBERS_MARSH;
+    g->bombs[0]=(MiniBombersBomb){1,32,25,true,0};
+    mini_bombers_game_update(g,1);
+    mini_bombers_game_update(g,400);
+    DisplaySurface fresh={calloc(w*h,2),w,h}, faded={calloc(w*h,2),w,h};
+    assert(!app_render_frame(app,state,&fresh,NULL));
+    press(app,state,INPUT_B,0,0);
+    app->update(state,7000);
+    assert(mini_bombers_scorch(g->tiles[25][32])==7);
+    press(app,state,INPUT_B,0,0);
+    mini_bombers_game_update(g,6000);
+    assert(!app_render_frame(app,state,&faded,NULL));
+    assert(memcmp(fresh.pixels,faded.pixels,w*h*2));
+    // The logs remain visible after the temporary soot is gone.
+    g->tiles[25][32]=MINI_BOMBERS_BARE;
+    app->render(state,&fresh);
+    assert(memcmp(fresh.pixels,faded.pixels,w*h*2));
+    free(fresh.pixels);
+    free(faded.pixels);
+    free(state);
 }
 
 static void check_explosion_led(const Application *app)
@@ -906,6 +952,8 @@ int main(void)
     const int sizes[][2] = {{480,320},{240,135},{240,160},{240,240}};
     for (int i=0; i<4; i++)
     {
+        check_scorch_fade(&mini_bombers_application,sizes[i][0],sizes[i][1]);
+        check_scorch_fade(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
         check_cave_view(&mini_bombers_application,sizes[i][0],sizes[i][1]);
         check_cave_view(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
         check_map(&mini_bombers_application,sizes[i][0],sizes[i][1]);

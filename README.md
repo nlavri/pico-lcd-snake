@@ -153,6 +153,11 @@ Both views steer relative to the screen. On EP-0172, tilt gently to walk or
 fully to run. The miner slides along solid rock and digs when crossing earth.
 Bombs cover a circular area measured in map tiles. Rock blocks the blast,
 and the first layer of earth absorbs it.
+Bombs and directional TNT burn away mushrooms, grass and reeds wherever
+the flames reach. Campfires go dark and leave charred logs. Scorch marks
+fade over about six seconds, while the cleared vegetation and extinguished
+fires stay that way for the rest of the mine. Marshes still slow movement
+and bridges remain usable.
 Both launcher entries share the simulation, shop, campaign and controls.
 Each launch starts a fresh mine. Only one game state is resident at a time.
 
@@ -304,11 +309,13 @@ second-to-last 4 KiB flash sector and survives firmware updates. It colors UI
 chrome and interaction cues; app-specific semantic colors, such as temperature
 and weather-condition colors, remain independent.
 
-Settings -> Brightness controls the display backlight from 10% to 100% in 10%
-steps. Up/down previews the level, click saves it, and left restores the
-previous value. Brightness is stored with the accent preference. The directly
-wired SpotPear HAT and EP-0172 kit do not expose backlight control to a Pico
-GPIO, so this setting is retained but cannot change those displays' brightness.
+Settings -> Brightness adjusts the image from 10% to 100% in 10% steps.
+Up/down previews the level. Click (BTN1 on EP-0172) saves it, and left or
+Back cancels. Tapping a level on the EP-0172 saves it immediately. Brightness
+is stored with the accent preference and defaults to 50%. Waveshare 1.14 uses
+backlight PWM. EP-0172 dims the outgoing pixels across all apps and games,
+keeping backlight power unchanged. At 100% the Pico 2 W sends the original
+frame directly by DMA. The SpotPear HAT retains the setting without applying it.
 
 For a locally preconfigured network, copy
 `firmware/apps/network_defaults.local.example.h` to

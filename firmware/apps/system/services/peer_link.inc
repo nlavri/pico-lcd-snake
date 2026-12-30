@@ -5,7 +5,7 @@
 
 // Both boards must agree on mine generation, collision rules and TNT actions.
 // Bump this when the simulation or packet layout becomes incompatible.
-enum { PEER_GAME_VERSION = 8 };
+enum { PEER_GAME_VERSION = 9 };
 
 // Keep a channel fixed for a room's lifetime. USB diagnostics may select
 // the next host channel while idle, including the SDK default for comparison.

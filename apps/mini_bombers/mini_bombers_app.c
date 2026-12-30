@@ -664,7 +664,7 @@ static void wall_lamp(DisplaySurface *s, int x, int y, int scale, unsigned phase
     display_fill_rectangle(s,x-k,y-3*k,2*k,2*k,RGB565(255,246,152));
 }
 
-static void campfire(DisplaySurface *s, int x, int y, int h, unsigned phase)
+static void campfire(DisplaySurface *s, int x, int y, int h, unsigned phase, bool burnt)
 {
     const int unit = h >= 10 ? 2 : 1;
     const int base = y + h/3;
@@ -673,12 +673,15 @@ static void campfire(DisplaySurface *s, int x, int y, int h, unsigned phase)
         for (int i = 1-h; i < h; i++)
         {
             const int yy = base + side*i/3;
-            display_fill_rectangle(s,x+i,yy-unit,1,2*unit+1,RGB565(60,29,17));
-            display_fill_rectangle(s,x+i,yy-unit,1,unit,RGB565(163,85,36));
+            display_fill_rectangle(s,x+i,yy-unit,1,2*unit+1,
+                burnt ? RGB565(10,9,13) : RGB565(60,29,17));
+            display_fill_rectangle(s,x+i,yy-unit,1,unit,
+                burnt ? (i%3 ? RGB565(101,90,81) : RGB565(43,38,38)) : RGB565(163,85,36));
         }
         display_fill_rectangle(s,x+side*(h-2)-unit,base+h/3-unit,2*unit,2*unit,
-            RGB565(232,157,83));
+            burnt ? RGB565(144,132,119) : RGB565(232,157,83));
     }
+    if (burnt) return;
     for (int i = -1; i <= 1; i++)
     {
         const int heat = flicker(phase+3*i);
@@ -821,6 +824,40 @@ static void blend_cover(uint8_t *dst, const uint8_t *back, unsigned weight)
     dst[1] = color;
 }
 
+// Soften only the exposed sides of a burn. Work in map coordinates so
+// adjacent tiles share one patch of soot in both projections.
+static void scorch_ground(DisplaySurface *s, const MiniBombersGame *g,
+    int col, int row, int x, int y, int h, bool iso, unsigned key, unsigned strength)
+{
+    const uint16_t soot = __builtin_bswap16(RGB565(15,10,15));
+    const bool west = col && mini_bombers_scorch(g->tiles[row][col-1]);
+    const bool east = col+1<MINI_BOMBERS_COLUMNS && mini_bombers_scorch(g->tiles[row][col+1]);
+    const bool north = row && mini_bombers_scorch(g->tiles[row-1][col]);
+    const bool south = row+1<MINI_BOMBERS_ROWS && mini_bombers_scorch(g->tiles[row+1][col]);
+    for (int j=-h; j<h; ++j)
+    {
+        if ((unsigned)(y+j)>=s->height) continue;
+        const int half = iso ? 2*h-abs(2*j+1) : h;
+        uint16_t *line = s->pixels+(y+j)*s->width;
+        for (int i=-half; i<half; ++i)
+        {
+            key = key*1664525u+1013904223u;
+            if ((unsigned)(x+i)>=s->width) continue;
+            const int u = iso ? (2*i+1)/2+2*j+1 : 2*i+1;
+            const int v = iso ? 2*j+1-(2*i+1)/2 : 2*j+1;
+            const int dx = (u<0 ? west : east) ? 0 : abs(u);
+            const int dy = (v<0 ? north : south) ? 0 : abs(v);
+            const int edge = dx*dx+dy*dy + (int)(key>>29)*h/2;
+            if (edge>4*h*h) continue;
+            const unsigned weight = edge>2*h*h ? strength/2 : (strength*(5+(key>>30)))/8;
+            if (strength>=3 && (key>>26)==0)
+                line[x+i] = __builtin_bswap16(RGB565(107,93,78));
+            else if (weight)
+                blend_cover((uint8_t *)(line+x+i),(const uint8_t *)&soot,weight);
+        }
+    }
+}
+
 // A small, feathered pool of light behind each cap. Clip before indexing
 // the framebuffer, including when a camera move cuts through a colony.
 static void fungus_glow(DisplaySurface *s, int x, int y, int r, bool violet, int pulse)
@@ -893,7 +930,7 @@ static void cave_detail(DisplaySurface *s, int x, int y, int h, int tile,
     unsigned key, int light, bool iso, unsigned frame)
 {
     const int k=h>=10 ? 2 : 1;
-    if (tile == MINI_BOMBERS_MARSH)
+    if (mini_bombers_mud(tile))
     {
         for (int i=-h/2; i<=h/2; ++i)
         {
@@ -902,6 +939,7 @@ static void cave_detail(DisplaySurface *s, int x, int y, int h, int tile,
             display_fill_rectangle(s,x-w+dx,y+i,2*w,1,
                 (key&1) ? RGB565(40,71,55) : RGB565(39,77,63));
         }
+        if (tile == MINI_BOMBERS_BURNT_MARSH) return;
         for (int i=0; i<2+(int)(key%4); i++)
         {
             const unsigned bits=key>>(5*i);
@@ -978,7 +1016,7 @@ static void track_ends(const MiniBombersGame *g, int col, int row, int ends[2])
     int count=0;
     for (int d=0; d<4 && count<2; d++)
     {
-        const int tile=g->tiles[row+track_dirs[d][1]][col+track_dirs[d][0]];
+        const int tile=mini_bombers_terrain(g->tiles[row+track_dirs[d][1]][col+track_dirs[d][0]]);
         if (tile==MINI_BOMBERS_TARMAC || tile==MINI_BOMBERS_BRIDGE) ends[count++]=d;
     }
     if (count==1) ends[1]=ends[0]^1;
@@ -1130,7 +1168,7 @@ static unsigned workings(const MineView *view, int col, int row)
     const int last=col+5<MINI_BOMBERS_COLUMNS-1 ? col+5 : MINI_BOMBERS_COLUMNS-2;
     for (int i=first; i<=last; i++)
     {
-        const int t=g->tiles[row][i];
+        const int t=mini_bombers_terrain(g->tiles[row][i]);
         if (t==MINI_BOMBERS_BRIDGE || t==MINI_BOMBERS_TARMAC) return faces;
         if (row+1<MINI_BOMBERS_ROWS && abs(col-i)<=2 &&
             g->tiles[row+1][i]==MINI_BOMBERS_FALL_POOL) return faces;
@@ -1209,8 +1247,6 @@ static void draw_tile(
         return;
     }
     if (tile==MINI_BOMBERS_SEALED) tile=MINI_BOMBERS_ROCK;
-    if (tile == MINI_BOMBERS_CAMPFIRE)
-        campfire(surface,x+size/2,y+size/2,size/2,frame+key);
     if (tile == MINI_BOMBERS_TARMAC)
     {
         draw_track(surface,g,x+size/2,y+size/2,size/2,col,row,180,key);
@@ -1261,7 +1297,8 @@ static void draw_tile(
     if (mini_bombers_cave_door(g,col,row,tile))
         draw_portal(surface,x+size/2,y+size,size/2,false,tile==MINI_BOMBERS_CRACK);
     else if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT ||
-        tile == MINI_BOMBERS_FLOOR || tile >= MINI_BOMBERS_MARSH)
+        tile == MINI_BOMBERS_FLOOR || mini_bombers_mud(tile) ||
+        tile == MINI_BOMBERS_FUNGUS || tile == MINI_BOMBERS_RELIC)
         cave_detail(surface,x+size/2,y+size/2,size/2,tile,key,170,false,frame);
     else if (tile == MINI_BOMBERS_TREASURE)
     {
@@ -1278,6 +1315,11 @@ static void draw_tile(
             surface, x + size / 2 - 1, y + inset + 1,
             2, size - inset * 2, RGB565(204, 236, 117));
     }
+    const unsigned ash = mini_bombers_scorch(g->tiles[row][col]);
+    if (ash && tile != MINI_BOMBERS_ROCK)
+        scorch_ground(surface,g,col,row,x+size/2,y+size/2,size/2,false,key,ash);
+    if (tile == MINI_BOMBERS_CAMPFIRE || tile == MINI_BOMBERS_CHARRED_LOGS)
+        campfire(surface,x+size/2,y+size/2,size/2,frame+key,tile==MINI_BOMBERS_CHARRED_LOGS);
 }
 
 static void draw_bomb(
@@ -2696,19 +2738,21 @@ static void iso_tile(DisplaySurface *s, const MineView *view,
             iso_column(s,edge,y-h+i,width,__builtin_bswap16(RGB565(13,11,18)),
                 __builtin_bswap16(lit(28,24,32,light)));
         }
-        if ((dirt || tile==MINI_BOMBERS_FLOOR) && rock_at(view,u,vrow))
+        if ((dirt || tile==MINI_BOMBERS_FLOOR || tile==MINI_BOMBERS_BARE) && rock_at(view,u,vrow))
             scree(s,x,y,h,side,key^(side*2246822519u),rock_vein(u,vrow,g->level),light);
     }
     if (road) iso_track(s,g,x,y,h,col,row,light,key);
     if (tile == MINI_BOMBERS_PUDDLE)
         pool(s,x,y,h,true,tile,frame+key,0);
-    if (tile == MINI_BOMBERS_CAMPFIRE)
-        campfire(s,x,y,h,frame+key);
     if (mini_bombers_cave_door(g,col,row,tile))
         draw_portal(s,x-h/3,y+rise+h/3,h,true,tile==MINI_BOMBERS_CRACK);
     else if (dirt || tile == MINI_BOMBERS_FLOOR || tile==MINI_BOMBERS_FUNGUS ||
-        tile==MINI_BOMBERS_MARSH || tile==MINI_BOMBERS_RELIC)
+        mini_bombers_mud(tile) || tile==MINI_BOMBERS_RELIC)
         cave_detail(s,x,y,h,tile,key,light,true,frame);
+    const unsigned ash = mini_bombers_scorch(g->tiles[row][col]);
+    if (ash) scorch_ground(s,g,col,row,x,y,h,true,key,ash);
+    if (tile == MINI_BOMBERS_CAMPFIRE || tile == MINI_BOMBERS_CHARRED_LOGS)
+        campfire(s,x,y,h,frame+key,tile==MINI_BOMBERS_CHARRED_LOGS);
     if (tile == MINI_BOMBERS_TREASURE)
     {
         diamond(s, x+2, y, h/2+1, RGB565(9,16,30));

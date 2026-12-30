@@ -72,10 +72,22 @@ EP-0172 driver expands each logical pixel and row by two while streaming to the
 physical panel. Pico 2 W builds use its larger SRAM for a native 480 x 320
 framebuffer, giving apps the full panel resolution.
 
-Two 960-byte scanline buffers are alternated. SPI0 transmits one expanded line
-through DMA, repeats it for vertical scaling, and the DMA interrupt prepares
-the next line in the other buffer. The panel runs in 480 x 320 landscape mode.
-Supplied presets use 62.5 MHz SPI on RP2040 and 75 MHz on RP2350.
+Settings brightness scales outgoing RGB565 colors with a square-root
+approximation to preserve shadow detail. Each frame uses one level throughout.
+This leaves the original framebuffer intact and the LED backlight at fixed
+power. Low levels reduce the number of distinct shades. At 100% the Pico 2 W
+sends the entire original framebuffer in a single DMA transfer.
+
+Dimmed native frames and all scaled RP2040 frames alternate two 960-byte
+scanline buffers. SPI0 sends one row while the DMA interrupt prepares the
+next. RP2040 sends each expanded row twice. The panel runs in 480 x 320
+landscape mode at 62.5 MHz SPI on RP2040 and 75 MHz on RP2350.
+
+In the USB self-test launcher, `+` and `-` preview brightness without saving.
+Send `I` for the fully explored isometric replay or `F` for top-down. Lowercase
+uses partial exploration. The 36-frame timings include the last LCD transfer
+and periodic DMA checksum sampling. At reduced brightness the checksum pass
+also converts the reference image, adding overhead absent in normal builds.
 
 The GT911 runs on I2C0 at 400 kHz. Its portrait-oriented coordinates are
 rotated into landscape coordinates by the board driver. Touch is exposed as a

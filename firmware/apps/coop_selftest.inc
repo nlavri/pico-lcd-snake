@@ -1,7 +1,6 @@
 // USB lab preset only. Feed the regular launcher, PIN pad and game handlers.
 #include "arena.h"
 #include <string.h>
-#if !APP_ENABLE_SMP
 // Single-board throughput test. Replay the same camera path at both fog
 // levels, including the normal UI tick and the final DMA drain in the time.
 static void test_frames(bool iso, bool explored)
@@ -19,23 +18,28 @@ static void test_frames(bool iso, bool explored)
     enum { FRAMES = 36 };
     uint32_t draw = 0, slowest = 0;
     while (!display_present_complete()) vTaskDelay(pdMS_TO_TICKS(5));
-    // The launcher stays paused. Exercise the real inline render service
+    // The launcher stays paused. Exercise the real render service
     // without advancing the simulation or bringing up a Wi-Fi session.
     ManagedApplication *previous = manager.active_slot;
     ManagedApplication slot = {.application=app,.state=scene,.initialized=true};
     manager.active_slot = &slot;
     const uint32_t start = platform_time_us();
-    for (int i=0; i<FRAMES; i++)
+    manager.redraw_requested = false;
+    for (int queued=0, sent=0; sent<FRAMES;)
     {
-        g->miner.player_x = 44+i/4;
-        g->miner.offset_x = (i%4)*64-96;
-        manager.redraw_requested = true;
-        RenderResult result;
-        do
+        // Queue one more position as soon as the worker has its snapshot.
+        // Stop queuing before the last submit so no job outlives this slot.
+        if (queued<FRAMES && !manager.redraw_requested)
         {
-            result = render_service_poll(&manager);
-            vTaskDelay(pdMS_TO_TICKS(5));
-        } while (!result.presented);
+            g->miner.player_x = 44+queued/4;
+            g->miner.offset_x = (queued%4)*64-96;
+            manager.redraw_requested = true;
+            queued++;
+        }
+        RenderResult result = render_service_poll(&manager);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        if (!result.presented) continue;
+        sent++;
         draw += result.duration_us;
         if (result.duration_us>slowest) slowest=result.duration_us;
     }
@@ -50,7 +54,6 @@ static void test_frames(bool iso, bool explored)
         (unsigned)(draw/FRAMES),(unsigned)slowest,checked,damaged);
     manager.redraw_requested = true;
 }
-#endif
 static bool test_driving;
 static bool test_game(const Application *app)
 {
@@ -99,13 +102,18 @@ static void test_stick(uint32_t now)
 static void test_command(int command, uint32_t now, const Application *app,
     const MiniBombersStats *stats)
 {
-#if !APP_ENABLE_SMP
+    if (app == &launcher_application && (command=='+' || command=='-'))
+    {
+        ui_preview_brightness(ui_brightness() + (command=='+' ? 10 : -10));
+        manager.redraw_requested = true;
+        printf("SELFTEST brightness=%u\n",ui_brightness());
+        return;
+    }
     if (app == &launcher_application && (command=='i' || command=='I' || command=='f' || command=='F'))
     {
         test_frames(command=='i' || command=='I',command=='I' || command=='F');
         return;
     }
-#endif
     if (command == '[' || command == ']')
     {
         render_service_test_overlap(command == ']');

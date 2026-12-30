@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "dimming.h"
 #include "native_text.h"
 #include "common/logger.h"
 #include "hardware/dma.h"
@@ -46,21 +47,39 @@ _Static_assert(PHYSICAL_HEIGHT == LOGICAL_HEIGHT * DISPLAY_SCALE,
     "EP-0172 vertical scale must match its physical height");
 
 static uint16_t framebuffer[LOGICAL_WIDTH * LOGICAL_HEIGHT];
-#if !EP0172_NATIVE_FRAMEBUFFER
-static uint8_t line_buffers[2][PHYSICAL_WIDTH * sizeof(uint16_t)]
-    __attribute__((aligned(4)));
-#endif
+static uint16_t line_buffers[2][PHYSICAL_WIDTH] __attribute__((aligned(4)));
+static unsigned requested_gain = 32;
+static unsigned frame_gain;
+static volatile unsigned rows_sent;
 static DisplaySurface surface;
 static dma_channel_config dma_config;
 static int dma_channel = -1;
 static volatile bool present_active;
 static volatile bool frame_rows_complete;
-#if !EP0172_NATIVE_FRAMEBUFFER
-static volatile bool row_repeat_active;
-static volatile uint16_t logical_row;
-static volatile uint8_t active_line_buffer;
+static const uint16_t *present_pixels;
+
+// Only change brightness at a frame boundary. The UI can request another
+// level while the IRQ is still preparing rows for the current transfer.
+static bool direct_frame(void)
+{
+    return EP0172_NATIVE_FRAMEBUFFER && frame_gain == 32;
+}
+
+#if defined(__GNUC__)
+__attribute__((optimize("O3")))
 #endif
-static const uint8_t *present_pixels;
+static void prepare_line(unsigned row)
+{
+    const uint16_t *src = present_pixels + row * LOGICAL_WIDTH;
+    uint16_t *dst = line_buffers[row & 1u];
+    for (unsigned x = 0; x < LOGICAL_WIDTH; ++x)
+    {
+        const uint16_t pixel = frame_gain == 32 ? src[x] : ep0172_dim_pixel(src[x], frame_gain);
+        dst[x * DISPLAY_SCALE] = pixel;
+        if (DISPLAY_SCALE == 2) dst[x * DISPLAY_SCALE + 1] = pixel;
+    }
+}
+
 static uint32_t present_started_us;
 static uint32_t completed_present_count;
 static bool present_reported;
@@ -88,8 +107,23 @@ static void check_source(void)
     dma_channel_set_irq0_enabled(dma_channel,false);
     dma_sniffer_enable(dma_channel,DMA_SNIFF_CTRL_CALC_VALUE_CRC32,false);
     dma_sniffer_set_data_accumulator(0);
-    dma_channel_configure(dma_channel,&copy,&sink,present_pixels,sizeof(framebuffer),true);
-    dma_channel_wait_for_finish_blocking(dma_channel);
+    if (direct_frame())
+    {
+        dma_channel_configure(dma_channel,&copy,&sink,present_pixels,sizeof(framebuffer),true);
+        dma_channel_wait_for_finish_blocking(dma_channel);
+    }
+    else
+    {
+        // Compare the actual SPI stream against the transformed image
+        // before the next render job is allowed to reuse any source rows.
+        for (unsigned row = 0; row < LOGICAL_HEIGHT; ++row)
+        {
+            prepare_line(row);
+            dma_channel_configure(dma_channel,&copy,&sink,line_buffers[row & 1u],
+                sizeof(line_buffers[0]),true);
+            dma_channel_wait_for_finish_blocking(dma_channel);
+        }
+    }
     dma_channel_acknowledge_irq0(dma_channel);
     dma_channel_set_irq0_enabled(dma_channel,true);
     expected_crc = dma_sniffer_get_data_accumulator();
@@ -212,77 +246,45 @@ static void lcd_initialize(void)
     sleep_ms(150);
 }
 
-#if !EP0172_NATIVE_FRAMEBUFFER
-static void expand_row(uint16_t row, uint8_t buffer_index)
-{
-    const uint8_t *source = present_pixels +
-        (size_t)row * LOGICAL_WIDTH * sizeof(uint16_t);
-    uint8_t *destination = line_buffers[buffer_index];
-    for (uint16_t x = 0; x < LOGICAL_WIDTH; x++)
-    {
-        const uint8_t high = source[x * 2];
-        const uint8_t low = source[x * 2 + 1];
-        destination[x * 4] = high;
-        destination[x * 4 + 1] = low;
-        destination[x * 4 + 2] = high;
-        destination[x * 4 + 3] = low;
-    }
-}
-
-static void start_line_dma(uint8_t buffer_index)
+static void start_line_dma(unsigned row)
 {
     dma_channel_configure(
         (uint)dma_channel,
         &dma_config,
         &spi_get_hw(spi0)->dr,
-        line_buffers[buffer_index],
-        sizeof(line_buffers[buffer_index]),
+        line_buffers[row & 1u],
+        sizeof(line_buffers[0]),
         true);
 }
-#endif
 
 static void display_dma_irq(void)
 {
     const uint32_t mask = 1u << (uint)dma_channel;
-    if (dma_channel < 0 || (dma_hw->ints0 & mask) == 0)
-    {
-        return;
-    }
+    if ((dma_hw->ints0 & mask) == 0) return;
     dma_hw->ints0 = mask;
+    if (!present_active) return;
 
-    if (!present_active)
-    {
-        return;
-    }
-
-#if EP0172_NATIVE_FRAMEBUFFER
-    // Native RP2350 frames are already stored in the byte order expected by
-    // the ST7796S, so the entire image is one DMA transaction.
-    frame_rows_complete = true;
-    return;
-#else
-    if (!row_repeat_active)
-    {
-        row_repeat_active = true;
-        start_line_dma(active_line_buffer);
-        if (logical_row + 1u < LOGICAL_HEIGHT)
-        {
-            expand_row((uint16_t)(logical_row + 1u), active_line_buffer ^ 1u);
-        }
-        return;
-    }
-
-    logical_row++;
-    if (logical_row >= LOGICAL_HEIGHT)
+    if (direct_frame())
     {
         frame_rows_complete = true;
         return;
     }
 
-    active_line_buffer ^= 1u;
-    row_repeat_active = false;
-    start_line_dma(active_line_buffer);
-#endif
+    // One IRQ per physical row. A source row is safe to overwrite only
+    // after its pixels have been copied to a separate line buffer.
+    const unsigned sent = rows_sent + 1;
+    __dmb();
+    rows_sent = sent;
+    if (sent == PHYSICAL_HEIGHT)
+    {
+        frame_rows_complete = true;
+        return;
+    }
+    const unsigned row = sent / DISPLAY_SCALE;
+    start_line_dma(row);
+    // Prepare the next logical row once, even when each row is sent twice.
+    if (sent % DISPLAY_SCALE == 0 && row + 1 < LOGICAL_HEIGHT)
+        prepare_line(row + 1);
 }
 
 static void initialize_dma(void)
@@ -312,19 +314,18 @@ static void initialize_dma(void)
 
 static void send_frame_blocking(void)
 {
-#if EP0172_NATIVE_FRAMEBUFFER
-    spi_write_blocking(
-        spi0,
-        present_pixels,
-        (size_t)PHYSICAL_WIDTH * PHYSICAL_HEIGHT * sizeof(uint16_t));
-#else
-    for (uint16_t row = 0; row < LOGICAL_HEIGHT; row++)
+    if (direct_frame())
     {
-        expand_row(row, 0);
-        spi_write_blocking(spi0, line_buffers[0], sizeof(line_buffers[0]));
-        spi_write_blocking(spi0, line_buffers[0], sizeof(line_buffers[0]));
+        spi_write_blocking(spi0, (const uint8_t *)present_pixels, sizeof(framebuffer));
+        return;
     }
-#endif
+    for (unsigned row = 0; row < LOGICAL_HEIGHT; ++row)
+    {
+        prepare_line(row);
+        for (unsigned repeat = 0; repeat < DISPLAY_SCALE; ++repeat)
+            spi_write_blocking(spi0, (const uint8_t *)line_buffers[row & 1u],
+                sizeof(line_buffers[0]));
+    }
 }
 
 bool display_init(void)
@@ -351,8 +352,8 @@ bool display_init(void)
 
 void display_set_brightness(uint8_t percent)
 {
-    // EP-0172 does not expose the TFT backlight to a Pico GPIO.
-    (void)percent;
+    // The EP-0172 backlight is fixed. Dim only the outgoing RGB565 pixels.
+    requested_gain = ep0172_gain(percent);
 }
 
 DisplaySurface *display_acquire_surface(void)
@@ -459,7 +460,8 @@ bool display_present_async(DisplaySurface *target)
     lcd_command(0x2c, NULL, 0);
     lcd_select(true);
     gpio_put(LCD_DATA_COMMAND_PIN, 1);
-    present_pixels = (const uint8_t *)target->pixels;
+    present_pixels = target->pixels;
+    frame_gain = requested_gain;
     present_started_us = time_us_32();
 
     if (dma_channel < 0)
@@ -473,35 +475,44 @@ bool display_present_async(DisplaySurface *target)
         return true;
     }
 
-#if EP0172_NATIVE_FRAMEBUFFER
 #if APP_COOP_SELFTEST
     check_source();
 #endif
     frame_rows_complete = false;
     present_active = true;
-    dma_channel_configure(
-        (uint)dma_channel,
-        &dma_config,
-        &spi_get_hw(spi0)->dr,
-        present_pixels,
-        (size_t)PHYSICAL_WIDTH * PHYSICAL_HEIGHT * sizeof(uint16_t),
-        true);
-#else
-    logical_row = 0;
-    active_line_buffer = 0;
-    row_repeat_active = false;
-    frame_rows_complete = false;
-    present_active = true;
-    expand_row(0, 0);
-    start_line_dma(0);
-#endif
+    if (direct_frame())
+    {
+        dma_channel_configure(
+            (uint)dma_channel,
+            &dma_config,
+            &spi_get_hw(spi0)->dr,
+            present_pixels,
+            sizeof(framebuffer),
+            true);
+    }
+    else
+    {
+        rows_sent = 0;
+        // Prime both buffers before enabling the first completion IRQ.
+        prepare_line(0);
+        prepare_line(1);
+        start_line_dma(0);
+    }
     return true;
 }
 
 #if APP_DISPLAY_ROW_FENCE
 unsigned display_released_rows(void)
 {
-    // Called only during a native transfer. TRANS_COUNT decrements after
+    // Per-line DMA reloads TRANS_COUNT every row. Use a monotonic count
+    // here so the worker never mistakes the short transfer for a full frame.
+    if (!direct_frame())
+    {
+        const unsigned sent = rows_sent;
+        __dmb();
+        return sent / DISPLAY_SCALE;
+    }
+    // During a direct frame, TRANS_COUNT decrements after
     // each byte reaches the SPI FIFO. Core 0 cannot rearm DMA until the
     // worker returns the frame, even when the completion IRQ fires early.
     const uint32_t remaining = dma_channel_hw_addr(dma_channel)->transfer_count;

@@ -11,6 +11,12 @@
 #define SETTINGS_VISIBLE_ACCENTS 5
 #define SETTINGS_TALL_DISPLAY_HEIGHT 200
 
+enum {
+    BRIGHTNESS_TOP = 32,
+    BRIGHTNESS_STEP_Y = 24,
+    BRIGHTNESS_METER_RIGHT = 178,
+};
+
 typedef enum SettingsMenuItem
 {
     SETTINGS_MENU_WIFI,
@@ -446,16 +452,22 @@ static AppResult handle_touch_event(
             break;
         }
         case SETTINGS_SCREEN_BRIGHTNESS:
-            if (event->y >= 27 && event->y < 217)
+        {
+            const bool large = state->context->display_height >= 300;
+            const bool tall = state->context->display_height >= SETTINGS_TALL_DISPLAY_HEIGHT;
+            const int top = large ? BRIGHTNESS_TOP : tall ? 27 : 25;
+            const int step = large ? BRIGHTNESS_STEP_Y : tall ? 19 : 9;
+            if (large && event->x >= BRIGHTNESS_METER_RIGHT) break;
+            if (event->y >= top && event->y < top + 10 * step)
             {
-                const uint8_t row = (uint8_t)((event->y - 27) / 19);
+                const uint8_t row = (uint8_t)((event->y - top) / step);
                 const uint8_t brightness = (uint8_t)((10 - row) * 10);
-                ui_preview_brightness(brightness);
                 ui_commit_brightness(brightness);
                 state->screen = SETTINGS_SCREEN_MENU;
                 return APP_RESULT_REDRAW;
             }
             break;
+        }
     }
     return APP_RESULT_CONTINUE;
 }
@@ -619,8 +631,52 @@ static void render_menu(
         "UP/DN:MOVE >/CLICK:OPEN B:HOME");
 }
 
+static void render_brightness_preview(DisplaySurface *surface)
+{
+    const DisplayColor accent = ui_accent_color();
+    const DisplayColor white = DISPLAY_COLOR_WHITE;
+    for (unsigned i = 0; i < 10; ++i)
+    {
+        const unsigned level = 100 - i * 10;
+        const int y = BRIGHTNESS_TOP + i * BRIGHTNESS_STEP_Y;
+        const bool selected = level == ui_brightness();
+        display_fill_rectangle(surface, 22, y + 3, 84, 18,
+            level <= ui_brightness() ? accent : 0x2945);
+        char label[8];
+        snprintf(label, sizeof(label), "%u%%", level);
+        display_draw_text_with_font(surface, 116, y + 4, label, DISPLAY_FONT_COMPACT,
+            selected ? white : ui_secondary_text_color(), DISPLAY_COLOR_BLACK);
+    }
+
+    // Keep this sample independent of the UI theme. Only the output
+    // driver dims it, just as it does for the launcher and games.
+    char value[8];
+    snprintf(value, sizeof(value), "%u%%", ui_brightness());
+    display_draw_text_with_font(surface, 206, 50, value, DISPLAY_FONT_LARGE,
+        white, DISPLAY_COLOR_BLACK);
+    display_fill_rectangle(surface, 206, 88, 240, 56, white);
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        const unsigned gray = (i + 1) * 255 / 8;
+        const DisplayColor shade = ((gray >> 3) << 11) | ((gray >> 2) << 5) | (gray >> 3);
+        display_fill_rectangle(surface, 206 + i * 30, 148, 30, 34, shade);
+    }
+    static const DisplayColor swatches[] = {0xf800, 0xffe0, 0x07e0, 0x07ff, 0x001f, 0xf81f};
+    for (unsigned i = 0; i < 6; ++i)
+        display_fill_rectangle(surface, 206 + i * 40, 186, 40, 34, swatches[i]);
+    display_draw_text_with_font(surface, 206, 242, "Tap a level to save",
+        DISPLAY_FONT_COMPACT, ui_secondary_text_color(), DISPLAY_COLOR_BLACK);
+    display_draw_text_with_font(surface, 22, 290, "Up/down to preview   BTN1 save   BTN2 cancel",
+        DISPLAY_FONT_SMALL, ui_secondary_text_color(), DISPLAY_COLOR_BLACK);
+}
+
 static void render_brightness(DisplaySurface *surface)
 {
+    if (surface->height >= 300)
+    {
+        render_brightness_preview(surface);
+        return;
+    }
     const bool tall_display =
         surface->height >= SETTINGS_TALL_DISPLAY_HEIGHT;
     const uint16_t meter_top = tall_display ? 27 : 25;

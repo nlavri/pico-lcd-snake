@@ -378,8 +378,10 @@ the latest state when the worker and the required rows become available.
    retain the default inline policy.
 5. On the SMP EP-0172 target, both Mini Bombers views provide an optional
    `render_rows` callback. DMA sends one native frame in increasing row order.
-   The worker waits for the remaining transfer count to prove a complete row
-   has reached the SPI FIFO before writing it. This includes the furthest
+   At full brightness the worker checks the remaining DMA transfer count.
+   At lower brightness the driver publishes completed rows from the DMA
+   interrupt because the transfer count resets on every scanline. The
+   worker waits for all rows it will write to be released, including the furthest
    reach of decorations and moving sprites. The worker can draw on earlier
    rows while later rows are still in flight. It waits for the whole frame
    before overlays. Core 0 waits for both SPI idle and worker completion
@@ -469,8 +471,8 @@ Success, activity, and error feedback use shared softened semantic colors
 instead of full-intensity RGB primaries. These status tokens are independent
 of the selectable accent.
 Brightness is expressed as a platform-neutral percentage and previewed through
-`display_set_brightness()`; only the board adapter maps it to a physical
-backlight implementation such as RP2040 PWM. Appearance changes are written to
+`display_set_brightness()`. The board adapter maps it to backlight PWM on
+Waveshare or outgoing pixel scaling on EP-0172. Appearance changes are written to
 the second-to-last 4 KiB flash sector only when applied. The record is versioned
 and checksummed, supports migration from the accent-only record, and is kept
 separate from Wi-Fi credentials in the final sector.
@@ -575,7 +577,7 @@ pixel format, and pixel transfer. The Waveshare board adapter is responsible
 for GPIO assignments, panel dimensions and offsets, rotation, backlight,
 joystick, and buttons.
 
-Applications and shared UI code control backlight brightness only through a
+Applications and shared UI code control display brightness only through a
 percentage-based function in `platform/display.h`. The Waveshare adapter maps
 that percentage to PWM on GPIO 13. A future board may map the same API to a
 different PWM channel, a display-controller command, discrete levels, or a

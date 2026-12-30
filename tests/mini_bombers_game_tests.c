@@ -155,8 +155,54 @@ static void check_blasts(void)
     mini_bombers_game_update(&g, 1);
     assert(!g.bombs[1].active);
     assert(!mini_bombers_game_has_flame(&g, 9, 9));
-    assert(g.tiles[9][11] == MINI_BOMBERS_FLOOR);
+    assert(mini_bombers_terrain(g.tiles[9][11]) == MINI_BOMBERS_BARE);
     assert(!mini_bombers_game_has_flame(&g, 12, 8));
+}
+
+static void check_burned_ground(void)
+{
+    MiniBombersGame g = {.lives=3, .blast_radius=2, .enemy_step_ms=10000,
+        .miner={.player_x=2,.player_y=2}};
+    g.tiles[10][10] = g.tiles[10][8] = g.tiles[13][10] = MINI_BOMBERS_FUNGUS;
+    g.tiles[10][9] = MINI_BOMBERS_ROCK;
+    g.tiles[10][11] = MINI_BOMBERS_MARSH;
+    g.tiles[10][12] = MINI_BOMBERS_CAMPFIRE;
+    g.tiles[9][10] = MINI_BOMBERS_TARMAC;
+    g.tiles[11][10] = MINI_BOMBERS_BRIDGE;
+    g.tiles[12][10] = MINI_BOMBERS_LAKE;
+    g.tiles[9][11] = MINI_BOMBERS_RELIC;
+    g.tiles[10][14] = MINI_BOMBERS_FUNGUS;
+    g.bombs[0] = (MiniBombersBomb){1,10,10,true,0};
+    g.bombs[1] = (MiniBombersBomb){999,12,10,true,3};
+    mini_bombers_game_update(&g,1);
+    assert(!g.bombs[1].active && !g.cash && g.lives==3);
+    assert(mini_bombers_visible_tile(&g,10,10)==MINI_BOMBERS_BARE);
+    assert(mini_bombers_visible_tile(&g,14,10)==MINI_BOMBERS_BARE);
+    assert(mini_bombers_visible_tile(&g,12,10)==MINI_BOMBERS_CHARRED_LOGS);
+    assert(mini_bombers_visible_tile(&g,11,10)==MINI_BOMBERS_BURNT_MARSH);
+    assert(mini_bombers_visible_tile(&g,10,9)==MINI_BOMBERS_TARMAC);
+    assert(g.tiles[10][8]==MINI_BOMBERS_FUNGUS && g.tiles[13][10]==MINI_BOMBERS_FUNGUS);
+    assert(g.tiles[11][10]==MINI_BOMBERS_BRIDGE && g.tiles[12][10]==MINI_BOMBERS_LAKE);
+    assert(g.tiles[9][11]==MINI_BOMBERS_RELIC);
+    assert(mini_bombers_scorch(g.tiles[10][10])==7);
+    mini_bombers_game_update(&g,1800);
+    assert(!g.flame_count && mini_bombers_scorch(g.tiles[10][10])==5);
+    g.miner.player_x=11;
+    g.miner.player_y=10;
+    MiniBombersGame intact=g;
+    intact.tiles[10][11]=MINI_BOMBERS_MARSH;
+    mini_bombers_walk(&g,1800,0,false,50);
+    mini_bombers_walk(&intact,1800,0,false,50);
+    assert(g.miner.offset_x>0 && g.miner.offset_x==intact.miner.offset_x);
+    g.miner.player_x=2;
+    g.bombs[0]=(MiniBombersBomb){1,12,10,true,3};
+    mini_bombers_game_update(&g,1);
+    assert(mini_bombers_scorch(g.tiles[10][12])==7);
+    mini_bombers_game_update(&g,4500);
+    assert(g.tiles[10][10]==MINI_BOMBERS_BARE && g.tiles[10][11]==MINI_BOMBERS_BURNT_MARSH);
+    assert(g.tiles[9][10]==MINI_BOMBERS_TARMAC && mini_bombers_scorch(g.tiles[10][12])==2);
+    mini_bombers_game_update(&g,1800);
+    assert(!g.scorch_steps && g.tiles[10][12]==MINI_BOMBERS_CHARRED_LOGS);
 }
 
 static void check_crossings(void)
@@ -400,7 +446,7 @@ static void check_tnt(void)
             const int dx=path[i].x-x, dy=path[i].y-y;
             assert(dx*dx+dy*dy==1);
             x=path[i].x; y=path[i].y;
-            assert(g.tiles[y][x]==MINI_BOMBERS_FLOOR && mini_bombers_game_has_flame(&g,x,y));
+            assert(mini_bombers_terrain(g.tiles[y][x])==MINI_BOMBERS_BARE && mini_bombers_game_has_flame(&g,x,y));
         }
     }
     MiniBombersGame g={.lives=3,.enemy_step_ms=5000,.bomb_capacity=2,.bomb_fuse_ms=750,
@@ -426,13 +472,14 @@ static void check_tnt(void)
     assert(mini_bombers_game_place_bomb(&g));
     g.bombs[1].fuse_ms=2000;
     mini_bombers_game_update(&g,1500);
-    assert(g.tiles[1][2]==MINI_BOMBERS_FLOOR && g.tiles[1][3]==MINI_BOMBERS_BRIDGE);
+    assert(mini_bombers_terrain(g.tiles[1][2])==MINI_BOMBERS_BARE && g.tiles[1][3]==MINI_BOMBERS_BRIDGE);
     assert(g.tiles[1][4]==MINI_BOMBERS_LAKE && !g.bombs[1].active && g.lives==2);
 }
 
 int main(void)
 {
     check_tnt();
+    check_burned_ground();
     check_crossings();
     check_river_mouths();
     check_caverns();
@@ -459,7 +506,7 @@ int main(void)
         miner.tiles[1][4] = MINI_BOMBERS_DIRT;
         miner.miner.player_x = 8;
         mini_bombers_game_update(&miner, miner.bomb_fuse_ms);
-        assert(!miner.miner.dig_ms && miner.tiles[1][4] == MINI_BOMBERS_FLOOR);
+        assert(!miner.miner.dig_ms && mini_bombers_terrain(miner.tiles[1][4]) == MINI_BOMBERS_BARE);
     }
     check_blasts();
     check_enemy_blasts();

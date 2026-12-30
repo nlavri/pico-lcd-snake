@@ -141,7 +141,14 @@ canonical controls so both single-player and multiplayer behave consistently.
 The host-side route test floods from spawn using the miner's collision rules.
 It checks access to all walkable and diggable cells, the exit and each bridge
 without adding a route buffer to the firmware. Both boards need the same
-simulation rules. Peer version 8 excludes builds with the smaller chamber layout.
+simulation rules. Peer version 9 excludes builds that leave mushroom beds
+intact after explosions. Removing a colony changes beetle movement.
+
+The low five bits of each map byte hold terrain. The upper three hold
+scorch strength on burned ground, roads, cleared marsh and charred logs.
+Both peers decay it on the simulation clock every 900 ms. Only active
+scorches need an aging pass. The underlying terrain persists after the
+last fade step, and the render snapshot still fits in 8 KiB.
 
 Each milestone must keep the pure game engine host-testable, build all three
 EP-0172 presets, remain within flash/SRAM budgets, and pass an extended run on

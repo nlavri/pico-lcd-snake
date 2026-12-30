@@ -10,6 +10,7 @@ enum
     DEFAULT_BOMB_FUSE_MS = 1500,
     MINIMUM_BOMB_FUSE_MS = 750,
     FLAME_TICK_MS = 90,
+    SCORCH_STEP_MS = 900,
     PLAYER_INVULNERABLE_MS = 900,
     INITIAL_ENEMY_STEP_MS = 400,
     MINIMUM_ENEMY_STEP_MS = 250,
@@ -605,7 +606,7 @@ bool mini_bombers_game_move(
         mini_bombers_blocks_miner(game->tiles[y][x]))
         return false;
 
-    const MiniBombersTile tile = (MiniBombersTile)game->tiles[y][x];
+    const MiniBombersTile tile = mini_bombers_terrain(game->tiles[y][x]);
     if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT || tile == MINI_BOMBERS_CRACK)
     {
         // Two axis crossings during one diagonal step share a single swing.
@@ -681,7 +682,7 @@ static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview
             // needs a confirmed turn, even on the disposable render copy.
             if (!mini_bombers_game_is_revealed(g,x,y) ||
                 mini_bombers_game_has_flame(g,x,y)) return false;
-            const MiniBombersTile tile = g->tiles[y][x];
+            const MiniBombersTile tile = mini_bombers_terrain(g->tiles[y][x]);
             if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT ||
                 tile == MINI_BOMBERS_OPEN_EXIT || tile == MINI_BOMBERS_TREASURE ||
                 tile == MINI_BOMBERS_CRACK || tile == MINI_BOMBERS_RELIC) return false;
@@ -729,7 +730,8 @@ static bool walk(MiniBombersGame *g, int sx, int sy,
     {
         const int dt = elapsed_ms > 12 ? 12 : (int)elapsed_ms;
         elapsed_ms -= dt;
-        const bool mud = g->tiles[(int)g->miner.player_y][(int)g->miner.player_x] == MINI_BOMBERS_MARSH;
+        const bool mud = mini_bombers_mud(mini_bombers_terrain(
+            g->tiles[(int)g->miner.player_y][(int)g->miner.player_x]));
         const int dx = (mud ? vx*3/5 : vx)*dt + g->miner.remainder_x;
         const int dy = (mud ? vy*3/5 : vy)*dt + g->miner.remainder_y;
         g->miner.remainder_x = dx % 1000;
@@ -880,8 +882,49 @@ static void eliminate_at(MiniBombersGame *game, int x, int y)
 
 static void explode_bomb(MiniBombersGame *game, size_t bomb_index);
 
+// Shared by the centre, round blast, TNT path and chain reactions. A
+// destroyed floor decoration must not grow back when the ash disappears.
+static void burn_ground(MiniBombersGame *game, int x, int y)
+{
+    uint8_t *cell = &game->tiles[y][x];
+    MiniBombersTile tile = mini_bombers_terrain(*cell);
+    if (tile == MINI_BOMBERS_FLOOR && mini_bombers_cave_door(game,x,y,tile)) return;
+    if (tile == MINI_BOMBERS_FLOOR || tile == MINI_BOMBERS_FUNGUS)
+        tile = MINI_BOMBERS_BARE;
+    else if (tile == MINI_BOMBERS_CAMPFIRE)
+        tile = MINI_BOMBERS_CHARRED_LOGS;
+    else if (tile == MINI_BOMBERS_MARSH)
+        tile = MINI_BOMBERS_BURNT_MARSH;
+    else if (tile != MINI_BOMBERS_BARE && tile != MINI_BOMBERS_BURNT_MARSH &&
+             tile != MINI_BOMBERS_CHARRED_LOGS && tile != MINI_BOMBERS_TARMAC)
+        return;
+    *cell = tile | (MINI_BOMBERS_SCORCH_STAGES * MINI_BOMBERS_SCORCH_STEP);
+    game->scorch_steps = MINI_BOMBERS_SCORCH_STAGES;
+}
+
+static bool fade_scorches(MiniBombersGame *game, uint32_t elapsed_ms)
+{
+    if (!game->scorch_steps) return false;
+    const uint32_t elapsed = game->scorch_elapsed_ms + elapsed_ms;
+    const unsigned steps = elapsed / SCORCH_STEP_MS;
+    game->scorch_elapsed_ms = elapsed % SCORCH_STEP_MS;
+    if (!steps) return false;
+    // At most one map pass per interval, even after a long update.
+    for (int y = 0; y < MINI_BOMBERS_ROWS; ++y)
+        for (int x = 0; x < MINI_BOMBERS_COLUMNS; ++x)
+        {
+            uint8_t *cell = &game->tiles[y][x];
+            const unsigned age = mini_bombers_scorch(*cell);
+            if (age) *cell -= (steps < age ? steps : age) * MINI_BOMBERS_SCORCH_STEP;
+        }
+    game->scorch_steps = steps >= game->scorch_steps ? 0 : game->scorch_steps - steps;
+    if (!game->scorch_steps) game->scorch_elapsed_ms = 0;
+    return true;
+}
+
 static void ignite_cell(MiniBombersGame *game, int x, int y)
 {
+    burn_ground(game,x,y);
     for (size_t i = 0; i < game->flame_count; i++)
     {
         if (game->flames[i].ticks > 0 &&
@@ -928,7 +971,7 @@ static bool blast_reaches(const MiniBombersGame *g, int x, int y, int dx, int dy
             return false;
         if (cmp <= 0) { x += sx; ix++; }
         if (cmp >= 0) { y += sy; iy++; }
-        const MiniBombersTile tile = g->tiles[y][x];
+        const MiniBombersTile tile = mini_bombers_terrain(g->tiles[y][x]);
         if (blast_wall(tile)) return false;
         if (ix == nx && iy == ny) return true;
         if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_TREASURE ||
@@ -939,7 +982,7 @@ static bool blast_reaches(const MiniBombersGame *g, int x, int y, int dx, int dy
 
 static void blast_cell(MiniBombersGame *game, int x, int y)
 {
-    const MiniBombersTile tile = (MiniBombersTile)game->tiles[y][x];
+    const MiniBombersTile tile = mini_bombers_terrain(game->tiles[y][x]);
     if (tile == MINI_BOMBERS_ROCK) game->tiles[y][x] = MINI_BOMBERS_FLOOR;
     else if (tile == MINI_BOMBERS_CRACK) open_alcove(game,x,y);
     else if (tile == MINI_BOMBERS_DIRT)
@@ -1002,7 +1045,7 @@ static bool enemy_can_enter(const MiniBombersGame *game, int x, int y, int kind)
 {
     if (!inside_map(x, y) || mini_bombers_game_has_flame(game, x, y))
         return false;
-    const MiniBombersTile tile = (MiniBombersTile)game->tiles[y][x];
+    const MiniBombersTile tile = mini_bombers_terrain(game->tiles[y][x]);
     for (size_t i = 0; i < MINI_BOMBERS_MAX_ENEMIES; i++)
         if (game->enemies[i].alive && game->enemies[i].x == x &&
             game->enemies[i].y == y) return false;
@@ -1010,7 +1053,8 @@ static bool enemy_can_enter(const MiniBombersGame *game, int x, int y, int kind)
         tile == MINI_BOMBERS_HIDDEN_EXIT)) return true;
     if (mini_bombers_deep_water(tile)) return kind == MINI_BAT || kind == MINI_SLIME;
     return tile == MINI_BOMBERS_FLOOR || tile == MINI_BOMBERS_CAMPFIRE ||
-        tile == MINI_BOMBERS_FUNGUS || tile == MINI_BOMBERS_MARSH ||
+        tile == MINI_BOMBERS_BARE || tile == MINI_BOMBERS_CHARRED_LOGS ||
+        tile == MINI_BOMBERS_FUNGUS || mini_bombers_mud(tile) ||
         tile == MINI_BOMBERS_PUDDLE || tile == MINI_BOMBERS_TARMAC || tile == MINI_BOMBERS_BRIDGE ||
         tile == MINI_BOMBERS_TREASURE || tile == MINI_BOMBERS_OPEN_EXIT;
 }
@@ -1114,6 +1158,7 @@ bool mini_bombers_game_update(MiniBombersGame *game, uint32_t elapsed_ms)
 {
     if (game->status != MINI_BOMBERS_PLAYING) return false;
     bool changed = reduce_timer(&game->miner.invulnerable_ms, elapsed_ms);
+    changed |= fade_scorches(game, elapsed_ms);
     if (game->miner.dig_ms)
     {
         game->miner.dig_ms = elapsed_ms >= game->miner.dig_ms ? 0 : game->miner.dig_ms-elapsed_ms;

@@ -80,6 +80,7 @@ static DisplayColor terrain(int tile)
         case MINI_BOMBERS_ROCK: return ROCK;
         case MINI_BOMBERS_CRACK: return RGB(255,174,64);
         case MINI_BOMBERS_RELIC: return GEM;
+        case MINI_BOMBERS_BURNT_MARSH:
         case MINI_BOMBERS_MARSH: return RGB(70,116,76);
         case MINI_BOMBERS_FUNGUS: return RGB(71,142,132);
         case MINI_BOMBERS_HIDDEN_EXIT:
