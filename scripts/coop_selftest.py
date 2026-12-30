@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise two Pico 2 W EP-0172 boards running the apps-coop-selftest preset."""
+"""Exercise Mini Bombers USB test builds on Pico W or Pico 2 W."""
 
 import argparse
 import os
@@ -91,34 +91,43 @@ class Pair:
             self.read(0.5)
             self.check()
             reports = [fields(line) for line in self.status()]
-            for report in reports:
+            for i, report in enumerate(reports):
                 require(report["stalls"] == report["stalled"] == 0, "Unexpected stall")
                 require(report["txErr"] == report["rxErr"] == report["rejoins"] == 0, "Network error")
-                require(report["frames"] > 0 and report["core1Frames"] > 0, "No rendered frames")
+                require(report["frames"] > 0 and (self.digital[i] or report["core1Frames"] > 0),
+                        "No rendered frames")
             samples.append(reports)
         return samples
 
-    def run(self, seconds):
+    def run(self, seconds, top_down, serial):
         self.read(0.2)
         replies = self.query("?", "SELFTEST ")
-        require(all(s == "SELFTEST v1 launcher=1" for s in replies), "Start both boards in the test launcher")
+        require(all(s.startswith("SELFTEST v1 launcher=1") for s in replies), "Start both boards in the test launcher")
+        self.digital = [bool(fields(s).get("digital")) for s in replies]
         try:
-            self.send("H", 0)
+            replies = self.query("[" if serial else "]", "SELFTEST overlap=")
+            require(all(fields(line)["overlap"] == int(not serial) for line in replies),
+                    "Display scheduling command failed")
+            initial = [fields(line) for line in self.query("w", "SELFTEST checked=")]
+            require(all(r["rgb"] == 0 for r in initial), "Launcher LED should be off")
+            self.send("h" if top_down else "H", 0)
             self.read(1.1)
-            self.send("J", 1)
+            self.send("j" if top_down else "J", 1)
             self.read(0.5)
             self.send("P", 0)
             pin = next((s[5:] for s in self.read(0.6)[0] if s.startswith("PAIR ")), "")
             require(re.fullmatch("[0-9]", pin), "Host did not open a quick PIN room")
             self.send(chr(ord("A") + int(pin)), 1)
-            room = self.wait_phase("lobby", 22)
+            room = self.wait_phase("shop", 22)
             require(all(r["mode"] == 3 for r in room), "Mode 3 readback failed")
             print("Paired in", room[1]["firstPacketMs"], "ms", flush=True)
-            self.send("y")
-            self.wait_phase("shop")
             self.send("y", 1)  # guest buys blast upgrade
             self.read(0.35)
-            self.send("z")
+            self.send("z", 1)
+            self.read(0.35)
+            host, guest = self.status()
+            require(" shop " in host and " ready " in guest, "Shop did not wait for host")
+            self.send("z", 0)
             self.wait_phase("mine")
             self.read(0.4)
             before = self.check()
@@ -129,6 +138,26 @@ class Pair:
             require(all(s["bombs"] == 2 and s["flames"] > 0 and s["lives"] == 4 for s in after),
                     f"Bomb or damage check failed: {after}")
             print("Shared purchase, both bombs, explosion and damage passed", flush=True)
+            # BTN2 must be local. Even a deflected stick should send neutral
+            # movement while browsing the map, with both simulations running.
+            for side, color in enumerate(("red", "blue")):
+                self.send("z", side)
+                self.read(0.25)
+                opened = self.status()
+                require(" map " in opened[side] and " mine " in opened[1-side], "Map did not open locally")
+                start = self.check()
+                self.send("v", side)
+                self.read(0.8)
+                during = self.status()
+                self.send("x", side)
+                end = self.check()
+                require(fields(during[side])["stickMs"] > 200, "Missing stick input on map")
+                require(all(fields(b)["tick"] > fields(a)["tick"] and not fields(b)["stalled"]
+                            for a,b in zip(opened,during)), "Map blocked simulation")
+                require(all(a[color] == b[color] for a,b in zip(start,end)), "Map moved a miner")
+                self.send("z", side)
+                self.wait_phase("mine")
+            print("Host and guest maps, neutral input and resume passed", flush=True)
             samples = []
             for side in (1, 0, None):
                 start = self.check()
@@ -166,6 +195,18 @@ class Pair:
             require(all(a[c] == b[c] for a, b in zip(stopped, final) for c in ("red", "blue")),
                     "Miner still moving after sticks released during outage")
             print("2.1 s blackout recovered,", len(self.checked), "matching checkpoints", flush=True)
+            checks = [fields(line) for line in self.query("w", "SELFTEST checked=")]
+            for digital, start, finish in zip(self.digital, initial, checks):
+                require(finish["checked"] > start["checked"] and finish["damaged"] == 0,
+                        f"DMA frame check failed: {finish}")
+                if digital:
+                    continue  # The 1.14-inch board has no RGB LED.
+                require(finish["flashes"] > start["flashes"] and finish["rgb"] == 0,
+                        f"Explosion LED did not flash and return to off: {finish}")
+            print("DMA checks passed, frames verified",
+                  sum(b["checked"]-a["checked"] for a,b in zip(initial,checks)))
+            if not all(self.digital):
+                print("EP-0172 explosion LED checks passed")
             for i, name in enumerate(("host", "guest")):
                 data = [row[i] for row in samples if row[i]["stickMs"] > 200]
                 fps = 1000 * sum(r["frames"] for r in data) / sum(r["ms"] for r in data)
@@ -181,6 +222,8 @@ def main():
     parser.add_argument("host")
     parser.add_argument("guest")
     parser.add_argument("--seconds", type=int, default=5, choices=range(1, 56), metavar="1..55")
+    parser.add_argument("--top-down", action="store_true", help="Run the top-down game instead of ISO")
+    parser.add_argument("--serial-display", action="store_true", help="Wait for DMA before drawing each frame")
     parser.add_argument("--swap", action="store_true", help="Repeat with reversed host and guest")
     parser.add_argument("--log", type=Path, default=Path("build/coop-selftest.log"))
     args = parser.parse_args()
@@ -195,8 +238,9 @@ def main():
         log = stack.enter_context(args.log.open("a", encoding="utf-8"))
         for order in ([ports, ports[::-1]] if args.swap else [ports]):
             print("Host", args.host if order == ports else args.guest, flush=True)
-            print("RUN", time.time(), "swapped", order != ports, file=log)
-            Pair(order, log).run(args.seconds)
+            print("RUN", time.time(), "top-down" if args.top_down else "iso",
+                  "swapped", order != ports, "serial", args.serial_display, file=log)
+            Pair(order, log).run(args.seconds, args.top_down, args.serial_display)
     print("PASS")
 
 

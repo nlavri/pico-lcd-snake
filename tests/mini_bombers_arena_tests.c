@@ -73,6 +73,35 @@ static void check_steering(void)
     compare();
 }
 
+static void check_bridge_replay(void)
+{
+    // Both sticks steer south in world space, even though the guest uses
+    // ISO. Send one miner over a deck and one into the river beside it.
+    const NetworkServiceApi api = {.peer_exchange=exchange};
+    for (int i=0; i<2; i++)
+    {
+        MiniBombersGame *game = &g[i];
+        game->miner = (MiniBombersMiner){.id=i,.player_x=8+i,.player_y=9};
+        game->partner = (MiniBombersMiner){.id=1-i,.player_x=9-i,.player_y=9};
+        game->tiles[9][8] = game->tiles[11][8] = MINI_BOMBERS_TARMAC;
+        game->tiles[10][8] = MINI_BOMBERS_BRIDGE;
+        game->tiles[9][9] = MINI_BOMBERS_FLOOR;
+        game->tiles[10][9] = MINI_BOMBERS_STREAM;
+        game->enemy_elapsed_ms = 0;
+        game->enemy_step_ms = 1000;
+    }
+    for (int t=0; t<11; t++)
+    {
+        drop = t==4 || t==5 ? 0 : -1;
+        for (side=0; side<2; side++)
+            arena_update(&a[side],&g[side],&api,side==1,
+                side ? -1920 : 0,side ? 960 : 1920,ARENA_TICK);
+    }
+    compare();
+    assert(g[0].miner.player_y==11 && g[1].miner.player_y==9);
+    assert(g[1].miner.offset_y>0 && g[1].miner.offset_y<88);
+}
+
 static void check_preview(void)
 {
     const NetworkServiceApi api = {.peer_exchange=exchange};
@@ -104,7 +133,9 @@ static void check_preview(void)
 
     const MiniBombersTile obstacles[] = {MINI_BOMBERS_ROCK,MINI_BOMBERS_DIRT,
         MINI_BOMBERS_HIDDEN_EXIT,MINI_BOMBERS_OPEN_EXIT,MINI_BOMBERS_TREASURE,
-        MINI_BOMBERS_FLOOR,MINI_BOMBERS_FLOOR};
+        MINI_BOMBERS_FLOOR,MINI_BOMBERS_FLOOR,
+        MINI_BOMBERS_STREAM,MINI_BOMBERS_LAKE,MINI_BOMBERS_FALL_POOL,
+        MINI_BOMBERS_CRACK,MINI_BOMBERS_SEALED,MINI_BOMBERS_RELIC};
     for (unsigned i=0; i<sizeof(obstacles)/sizeof(obstacles[0]); i++)
     {
         image = base;
@@ -193,15 +224,17 @@ int main(void)
         wire[i].status = PEER_LINKED;
         wire[i].room = 4381;
     }
-    arena_action(&a[0],&g[0]);
+    // Without a guest packet the host must wait, even with a linked radio.
+    drop = 1;
     for (int i=0;i<5;i++) step(0);
     assert(!a[0].playing && !a[1].playing);
-    arena_action(&a[1],&g[1]);
+    drop = -1;
     for (int i=0;i<10;i++) step(0);
     assert(a[0].playing && a[1].playing && g[0].lives==6);
     compare();
 
-    assert(a[0].shopping && a[1].shopping && !a[0].tick);
+    assert(a[0].shopping && a[1].shopping && !a[0].tick && !a[1].tick);
+    assert(!a[0].done && !a[1].done && g[0].cash==500);
     drop = 1;
     arena_buy(&a[1],&g[1],MINI_BOMBERS_EQUIPMENT_FUSE);
     for (int i=0;i<5;i++) step(0);
@@ -278,6 +311,29 @@ int main(void)
     for (int i=0;i<400;i++) { drop = i%7==0 ? 0 : i%5==0 ? 1 : -1; step(0); }
     compare();
     assert(a[0].playing && a[1].playing && !a[0].stalled && !a[1].stalled);
+    check_bridge_replay();
+    // Different views, simultaneous charges, lost requests and lost replies.
+    for (int i=0; i<2; i++)
+    {
+        MiniBombersGame *m=&g[i];
+        m->miner=(MiniBombersMiner){.id=i,.player_x=10+i*10,.player_y=10,.tnt=2};
+        m->partner=(MiniBombersMiner){.id=1-i,.player_x=20-i*10,.player_y=10,.tnt=2};
+        m->tiles[10][11]=m->tiles[11][20]=MINI_BOMBERS_ROCK;
+        memset(m->enemies,0,sizeof(m->enemies));
+    }
+    assert(arena_tnt(&a[0],3) && arena_tnt(&a[1],5));
+    assert(!arena_tnt(&a[1],7));
+    drop=1;
+    for (int i=0; i<4; i++) step(0);
+    drop=0;
+    for (int i=0; i<8; i++) step(0);
+    compare();
+    assert(!a[0].tnt_aim && !a[1].tnt_aim);
+    assert(g[0].bombs[0].aim==3 && g[0].bombs[1].aim==5);
+    assert(g[0].miner.tnt==1 && g[0].partner.tnt==1);
+    for (int i=0; i<55; i++) step(0);
+    compare();
+    assert(g[0].tiles[10][11]==MINI_BOMBERS_FLOOR && g[1].tiles[11][20]==MINI_BOMBERS_FLOOR);
     for (int i=0;i<2;i++) g[i].status = MINI_BOMBERS_WON;
     uint32_t balance = g[0].cash;
     arena_action(&a[0],&g[0]);

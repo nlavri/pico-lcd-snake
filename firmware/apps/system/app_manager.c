@@ -321,7 +321,7 @@ void app_manager_update(AppManager *manager, uint32_t elapsed_ms)
     }
 }
 
-bool app_manager_render(AppManager *manager)
+bool app_manager_render(AppManager *manager, uint32_t *led_rgb, WaitForRows wait_rows)
 {
     if (!manager->redraw_requested || manager->active_slot == NULL ||
         manager->active_slot->application->render == NULL)
@@ -329,9 +329,8 @@ bool app_manager_render(AppManager *manager)
         return false;
     }
 
-    manager->active_slot->application->render(
-        manager->active_slot->state,
-        manager->surface);
+    *led_rgb = app_render_frame(manager->active_slot->application,
+        manager->active_slot->state, manager->surface, wait_rows);
     manager->redraw_requested = false;
     return true;
 }

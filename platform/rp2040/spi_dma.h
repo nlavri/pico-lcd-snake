@@ -15,8 +15,11 @@ bool platform_spi_dma_start(
     const uint8_t *data,
     size_t length);
 
+// Only this prefix may be reused while a sequential TX is in progress.
+uint32_t platform_spi_dma_bytes_sent(void);
+
 // Returns true after DMA and the SPI shifter have both finished. The source
-// buffer must not be changed before this reports completion.
+// buffer must remain valid until completion, except for the released prefix.
 bool platform_spi_dma_is_complete(spi_inst_t *spi);
 
 // Synchronous wrapper used during display initialization.

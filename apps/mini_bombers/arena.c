@@ -41,7 +41,7 @@ void arena_test_report(void)
 }
 #endif
 
-enum { BOMB = 1, ISO = 2, HEADER = 16 };
+enum { BOMB = 1, ISO = 2, AIM_SHIFT = 2, HEADER = 16 };
 _Static_assert(HEADER + sizeof(((Arena *)0)->history) == PEER_BYTES, "wire format");
 
 void arena_init(Arena *a, bool host, uint16_t pin)
@@ -64,6 +64,7 @@ static void begin_round(Arena *a, MiniBombersGame *g, uint16_t round, uint8_t le
     a->round = round;
     a->tick = a->bomb = a->consumed = a->remote_bomb = 0;
     a->applied_seq = 0;
+    a->tnt_aim = a->tnt_seq = a->remote_tnt = 0;
 #if APP_COOP_SELFTEST
     memset(checkpoints,0,sizeof(checkpoints));
     test_bombs = test_flames = test_lives = test_cash = 0;
@@ -100,8 +101,8 @@ void arena_buy(Arena *a, MiniBombersGame *g, uint8_t item)
 
 void arena_action(Arena *a, MiniBombersGame *g)
 {
-    if (!a->playing) a->ready = true;
-    else if (a->shopping) a->done = true;
+    if (!a->playing) return;
+    if (a->shopping) a->done = true;
     else if (g->status == MINI_BOMBERS_PLAYING) a->bomb++;
     else if (a->host)
     {
@@ -109,6 +110,16 @@ void arena_action(Arena *a, MiniBombersGame *g)
             (g->level == 255 ? 255 : g->level+1) : 1;
         begin_round(a,g,a->round == UINT16_MAX ? 1 : a->round+1,level);
     }
+}
+
+// One outstanding plant per miner. Repeat the guest request until its
+// authoritative turn is replayed, even if the miner has since turned away.
+bool arena_tnt(Arena *a, unsigned aim)
+{
+    if (!aim || aim>8 || !a->playing || a->shopping || a->stalled || a->tnt_aim) return false;
+    a->tnt_aim=aim;
+    a->tnt_seq++;
+    return true;
 }
 
 static void put32(uint8_t *p, uint32_t n)
@@ -136,7 +147,13 @@ static void simulate(Arena *a, MiniBombersGame *g, const ArenaInput pair[2])
     for (int i=0; i<2; i++)
     {
         const ArenaInput input = pair[i];
-        if (input.actions & BOMB) mini_bombers_game_place_bomb(g);
+        const unsigned aim=input.actions>>AIM_SHIFT;
+        if (aim)
+        {
+            mini_bombers_place_tnt(g,aim);
+            if (i==(a->host ? 0 : 1)) a->tnt_aim=0;
+        }
+        else if (input.actions & BOMB) mini_bombers_game_place_bomb(g);
 #if APP_COOP_SELFTEST
         const uint16_t stride = g->miner.stride;
 #endif
@@ -201,7 +218,7 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
     a->stalled = a->stale >= 550;
     const uint32_t tick = get32(in+4);
     const uint16_t round = (in[8]<<8) | in[9];
-    a->playing = a->ready && (in[10]&1) && (a->host || round);
+    a->playing = (in[10]&1) && (a->host || round);
     if (!a->playing) return;
     if (a->host)
     {
@@ -234,8 +251,14 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
             pair[1] = a->stale >= 100 ? (ArenaInput){0} :
                 (ArenaInput){(int8_t)in[12],(int8_t)in[13],in[14]&ISO};
             if (a->stale < 100) a->applied_seq = a->last_seq;
-            if (a->bomb != a->consumed) { pair[0].actions |= BOMB; a->consumed++; }
-            if (in[15] != a->remote_bomb) { pair[1].actions |= BOMB; a->remote_bomb++; }
+            if (a->tnt_aim) pair[0].actions |= a->tnt_aim<<AIM_SHIFT;
+            else if (a->bomb != a->consumed) { pair[0].actions |= BOMB; a->consumed++; }
+            if (!(in[10]&2) && in[16]!=a->remote_tnt && in[17]>0 && in[17]<=8)
+            {
+                pair[1].actions |= in[17]<<AIM_SHIFT;
+                a->remote_tnt=in[16];
+            }
+            else if (in[15] != a->remote_bomb) { pair[1].actions |= BOMB; a->remote_bomb++; }
             simulate(a,g,pair);
         }
     }
@@ -337,14 +360,15 @@ void arena_update(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
     // Publish the applied tick before rendering, so neither end waits an
     // extra frame for the other board's acknowledgement.
     advance_match(a,g,net,local,elapsed);
-    // Header: sequence, applied tick, round, ready, level, guest input and
+    // Header: sequence, applied tick, round, flags, level, guest input and
     // cumulative bomb press counter. The host repeats its last sixteen turns.
     uint8_t out[PEER_BYTES] = {0};
     put32(out,++a->seq);
     put32(out+4,a->tick);
     out[8] = a->round >> 8;
     out[9] = a->round;
-    out[10] = a->ready;
+    // Pairing implies lobby readiness. Shop confirmation uses a separate bit.
+    out[10] = 1;
     out[11] = g->level;
     memcpy(out+12,&local,sizeof(local));
     out[15] = a->bomb;
@@ -366,6 +390,12 @@ void arena_update(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
         // Host stick and bombs are already in the turn history.
         put32(out+12,a->applied_seq);
         memcpy(out+HEADER,a->history,sizeof(a->history));
+    }
+    else
+    {
+        // Only the host needs the turn history payload.
+        out[16]=a->tnt_seq;
+        out[17]=a->tnt_aim;
     }
     if (!a->host) record_steering(a,g,local,elapsed,a->tick != previous_tick,
         g->miner.invulnerable_ms > invulnerable);

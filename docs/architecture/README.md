@@ -32,7 +32,8 @@ firmware has separate board variants.
 | --- | --- | --- | --- |
 | `apps-pico-debug` | Pico | Launcher and local applications | `build/apps-pico/` |
 | `apps-picow-debug` | Pico W | Launcher, local applications, and Wi-Fi services | `build/apps-picow/` |
-| `apps-picow-spotpear-debug` | Pico W + SpotPear 1.54 | Same applications on the 240 x 240 HAT | `build/apps-picow-spotpear/` |
+| `apps-picow-spotpear-debug` | Pico W + SpotPear 1.54 | Platformer and Wi-Fi, SSH excluded | `build/apps-picow-spotpear/` |
+| `apps-pico2w-ep0172-debug` | Pico 2 W + EP-0172 | Native 480 × 320 display, touch, dual-core rendering and Wi-Fi | `build/apps-pico2w-ep0172/` |
 | `doom-pico-release` | Pico | Specialized standalone DOOM firmware | `build/doom-pico/` |
 
 The DOOM target uses a release-oriented configuration because its code size,
@@ -358,8 +359,8 @@ to the active application. Joystick click remains available to applications.
 
 The service has one 8 KiB aligned snapshot slot and a 12 KiB worker stack on
 SMP builds. The live app stays on Core 0. While drawing or DMA is busy, the
-manager coalesces redraw requests into a single dirty flag. When the display
-becomes free the UI captures the latest state. No stale frames queue up.
+manager coalesces redraw requests into a single dirty flag. The UI captures
+the latest state when the worker and the required rows become available.
 
 1. Leave `capture_render` unset for inline rendering. To opt in, check
    capacity, copy everything the draw callback reads, and remove references
@@ -370,11 +371,28 @@ becomes free the UI captures the latest state. No stale frames queue up.
    current input. Use `render_complete` for optional timing feedback on Core 0.
 3. A binary semaphore returns ownership. The UI discards completions from a
    different activation generation, including restarts of the same app.
-   Switching can reuse the transient state immediately. A frame already in
-   DMA finishes before another renderer may write to the framebuffer.
+   Switching can reuse the transient state immediately. By default a frame
+   already in DMA finishes before the next renderer can write.
 4. Mini Bombers opts in for the shop and mine in both projections. Help and
    pairing stay inline. Platformer opts in for all frames. Other applications
    retain the default inline policy.
+5. On the SMP EP-0172 target, both Mini Bombers views provide an optional
+   `render_rows` callback. DMA sends one native frame in increasing row order.
+   The worker waits for the remaining transfer count to prove a complete row
+   has reached the SPI FIFO before writing it. This includes the furthest
+   reach of decorations and moving sprites. The worker can draw on earlier
+   rows while later rows are still in flight. It waits for the whole frame
+   before overlays. Core 0 waits for both SPI idle and worker completion
+   before starting another transfer. The ordinary render path and probe
+   retain exclusive access to the framebuffer.
+
+On Pico W with Waveshare 1.14, Mini Bombers uses the same ordered row
+contract on the UI task. The SPI DMA channel releases complete 480-byte
+rows from the single 240 × 135 framebuffer. The next frame can start
+drawing while the previous transfer drains. The task yields for one tick
+if it catches up with DMA and checks SPI idle before reusing chip select.
+Other apps wait for the full transfer. This path needs no worker stack,
+snapshot or second framebuffer.
 
 #### EP-0172 memory options
 
@@ -382,6 +400,12 @@ The adapter reserves one native 480 × 320 RGB565 surface (300 KiB) on RP2350
 for the whole firmware. All applications reuse it. Calculator does not need
 a full frame intrinsically, but making it draw less does not release a static
 buffer. On RP2040 the adapter scales a 240 × 160 surface (75 KiB).
+
+On Pico 2 W the SMP ISO renderer uses about 6.5 KiB for cached terrain
+elevations and texture offsets and runs about 14 KiB of frequently used
+drawing code from SRAM. The cache holds no game pointers. Each frame rebuilds
+visible light locations from the captured mine, so discovery, digging and
+flicker are live. The RP2040 builds omit both SRAM optimizations.
 
 The LCD retains previously written pixels. A future strip backend can set
 an address window and stream 480 × 80 bands (75 KiB each), or alternate two

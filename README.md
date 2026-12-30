@@ -29,12 +29,18 @@ For Pico W, use the `apps-picow-debug` preset instead. The UF2 outputs are
 `build/apps-picow/firmware/apps/pico-apps.uf2`. Hold BOOTSEL while connecting
 the board for the first flash, then copy the matching UF2 to `RPI-RP2`.
 
+Both Waveshare 1.14 presets use 62.5 MHz SPI with DMA at the stock CPU
+clock. To test a slower display link, configure with
+`cmake --preset apps-picow-debug -DAPP_DISPLAY_SPI_BAUDRATE=31250000`
+and rebuild. Rerunning the unmodified configure preset restores 62.5 MHz.
+
 For a Pico W wired to the SpotPear display, choose one memory-focused preset:
 
 - `apps-picow-spotpear-debug` includes Platformer Demo and omits SSH. Its UF2
   is `build/apps-picow-spotpear/firmware/apps/pico-apps.uf2`.
-- `apps-picow-spotpear-ssh-debug` includes SSH and omits Platformer Demo. Its
-  UF2 is `build/apps-picow-spotpear-ssh/firmware/apps/pico-apps.uf2`.
+- `apps-picow-spotpear-ssh-debug` selects SSH and omits Platformer Demo.
+  This preset currently exceeds RP2040 RAM by 6,936 bytes with Pico SDK
+  2.3.1. Use the Platformer preset for the 1.54-inch HAT until it fits.
 
 The underlying `APP_ENABLE_PLATFORMER` and `APP_ENABLE_SSH` CMake options can
 also be set independently for custom builds. The normal Pico and Pico W
@@ -94,8 +100,9 @@ keep their app-specific behavior.
 On EP-0172, the analog joystick provides directions, BTN1 is Select/Click, and
 BTN2 is B/Back. Hold BTN1+BTN2 for 750 ms to return to the launcher; this
 replaces the A+B gesture because the kit has no separate A button or joystick
-switch. The onboard RGB LED is dim blue during boot, green when the scheduler
-is ready, and red if startup fails. The touch panel can select launcher
+switch. The onboard RGB LED is dim blue during boot and red if startup fails.
+After boot it stays off except for visible Mini Bombers explosions, which
+flash warm yellow and fade to red. The touch panel can select launcher
 entries, menu controls, calculator keys, and virtual-keyboard keys.
 
 Platformer Demo exercises the game rendering path with a scrolling tile world,
@@ -111,23 +118,37 @@ fog of war, dig through earth, collect optional treasure for cash, avoid or
 blast roaming monsters, and uncover the hidden exit. A pre-mission shop spends
 cash on blast range, fuse speed, and simultaneous-bomb capacity. The animated
 top-down miner faces and walks in the joystick direction. The joystick moves,
-BTN1/click places a bomb, BTN2 pauses, and holding BTN1+BTN2 returns home. Tap
-the right side of the HUD to place a bomb on the EP-0172 touch screen. Its
+BTN1 places a bomb, BTN2 opens the map, and holding BTN1+BTN2 returns home. Tap
+**BOMB** or **TNT** in the EP-0172 HUD for direct access. Its
 transient state is released when returning to the launcher.
 
 Choose **Mini Bombers ISO** for a lantern-lit dungeon with a cloaked miner,
 raised stone walls and textured earth. Both views have clusters of solid rock
-and a single winding mine track. Monsters can follow the track too.
-Each mine has three shallow, walkable streams. The generator reserves level
-channels and clear grassy banks before placing rock, earth, treasure or exits.
-Roads cross the streams on wooden bridges. Water, torches and blast flames
+and a single winding mine track. Look for old retaining walls at the entrance,
+along the track and beside waterfalls. In ISO, broken brickwork and timber
+braces mark the old workings. Iron lamps hang on dry sections of masonry.
+The blocks match the local stone. Only directional TNT can tunnel through
+solid rock. Monsters can follow the track too.
+
+Each mine has three winding rivers. Follow the track to a permanent wooden
+bridge to cross. At the edges, the water fades into an impassable chasm.
+Rivers, lakes and waterfall pools block miners, spiders and beetles.
+Shallow puddles are safe. Reedy marshes slow you to 60% speed.
+Look for an orange timber gate beside a waterfall. Dig or blast through the
+split boards to reach a chest worth $300 and one extra TNT charge. Each mine
+has two of these optional 5×3 chambers. Step into the doorway to see inside.
+In ISO, the roof and front walls turn translucent. Step out and the roof
+looks solid again. The open frame stays visible for your return. In co-op,
+each miner sees the cutaway independently.
+Water, wall lamps and blast flames
 animate during play and freeze on pause. All gem shapes and colors pay $100.
 Animated log fires in dry clearings are safe to cross. Monsters start in
 separate regions at least 14 tiles from the entrance. Spiders and bats
 occasionally pause or change direction.
-Red spiders chase within six tiles, violet bats fly over earth, and green
-slimes hop every other turn and favor streams. All three avoid flames and
-solid rock. Contact costs one life and a blast kill earns $250.
+Red spiders chase within six tiles, violet bats fly over earth and water,
+and green slimes hop every other turn and favor deep water. Golden beetles
+patrol glowing mushroom beds and give chase within three tiles. All four
+avoid flames and solid rock. Contact costs one life and a blast kill earns $250.
 Both views steer relative to the screen. On EP-0172, tilt gently to walk or
 fully to run. The miner slides along solid rock and digs when crossing earth.
 Bombs cover a circular area measured in map tiles. Rock blocks the blast,
@@ -135,23 +156,64 @@ and the first layer of earth absorbs it.
 Both launcher entries share the simulation, shop, campaign and controls.
 Each launch starts a fresh mine. Only one game state is resident at a time.
 
-### Two-player co-op (EP-0172, Wi-Fi models)
+### Directional TNT
 
-Open either Mini Bombers view on each board. On the first help screen,
-BTN1 still starts solo play. For a direct game, use these controls.
+Each miner starts each mine with two charges. The miner who opens a chest
+keeps the extra charge. Cash is shared. TNT uses a bomb slot and a fixed
+1.5-second fuse. The blast hits the starting tile and cuts up to four tiles
+ahead, or three diagonally with room to walk through the corners. Step aside
+after planting. Deep water, waterfall supports, sealed chambers and the outer
+rim stop the blast. Bridges survive. Regular bombs and TNT trigger each other.
+
+- On EP-0172, tap **TNT** in the HUD or press **BTN2**, select **TNT** and
+  press **BTN1**. Point the stick in any of eight screen directions. Release
+  it to keep your aim. Press **BTN1** to plant or **BTN2** to cancel.
+- On the 1.14-inch Waveshare, click the stick to switch between bombs and
+  TNT. Tap left/right to rotate the preview. Press **A** to plant or **B**
+  to cancel. In normal play **B** opens the map.
+- Gold markers show the planned path on explored ground. Red markers warn
+  both miners after planting. Planting returns you to regular bombs.
+  Aiming pauses solo play. Co-op keeps running while you aim.
+
+### Mine map and menu
+
+Press **BTN2** in the mine to see explored terrain in the same orientation
+as the game. The white crosshair marks your miner. In co-op, the other
+coloured square tracks your teammate. Three orange planks mark each discovered
+bridge. An orange arch appears when you discover a cave entrance and stays
+the same after you open the gate or take the chest. The map also shows gems,
+monsters and uncovered exits. The grid in the fog marks unexplored ground.
+
+Tap **Resume**, **Help**, **TNT** or **Leave**, or move the joystick and press
+**BTN1**. **BTN2** backs out of a submenu or resumes play from the map.
+Leaving requires confirmation and returns to the launcher. Solo play pauses.
+In co-op your miner stops moving while the team keeps playing. Bomb fuses
+and monsters remain active, so find a safe place before checking the map.
+
+### Two-player co-op
+
+Open either Mini Bombers view on each Wi-Fi board. A Pico W with the
+Waveshare 1.14 can host or join a Pico 2 W with the EP-0172. Flash the
+matching build for each board from the same revision.
+
+On the Waveshare start screen, press **A** to play solo, **Left** to host
+or **Right** to join. Tap **Up** or **Down** to page through the guide.
+The same guide is available from **B** → **Help** in the mine. **A** and
+**B** on this display correspond to **BTN1** and **BTN2** below.
 
 1. Push **left** on one board to host. Wait for its PIN.
-2. Push **right** on the other to join. In the Pico 2 W EP-0172 debug preset,
-   tap the single digit to join immediately, or use up/down and **BTN1**.
-   With four-digit pairing, tap all four digits including leading zeros,
-   then **ENTER**. **DEL** erases the last digit. The joystick selects a digit
-   with left/right and changes it with up/down.
-3. When connected, press **BTN1** on each board to ready up. Move the red
-   host and blue guest with the joysticks. The two views can be different.
-4. In the team shop, tap an upgrade or select it with up/down and press
+2. Push **right** on the other to join. The Waveshare Pico W and EP-0172
+   Pico 2 W debug presets use a single digit. Set it with up/down and press
+   **BTN1** to join. For a zero PIN on the Waveshare, just press **A**.
+   On the EP-0172, tapping the digit joins immediately. For four-digit
+   pairing, use left/right to select each digit or tap all four digits on
+   the touchscreen, including leading zeros, then **ENTER**.
+3. The team shop opens automatically when the boards connect.
+   Tap an upgrade or select it with up/down and press
    **BTN1**. Both players spend the same cash and share all upgrades.
    Press **BTN2** or tap the footer when finished. Both players must be ready.
-5. **BTN2** leaves the mine or cancels pairing. After an incorrect PIN,
+4. Move the red host and blue guest with the joysticks. The two views can
+   be different. **BTN2** cancels pairing or opens the map during play. After an incorrect PIN,
    back out and choose Join again.
 
 The host runs a temporary Wi-Fi access point. No router is needed. The guest
@@ -160,9 +222,9 @@ Single-digit pairing is for bench testing. Configure both boards with
 `-DAPP_COOP_QUICK_PIN=OFF` for the four-digit version. Normal Wi-Fi is interrupted
 during play and the firmware attempts to reconnect on exit.
 
-Both boards need the same co-op firmware. Dig with the joystick and press
-**BTN1** to plant a timed bomb. The team can have two bombs active. Blasts
-can trigger nearby bombs and hurt either miner. You share six lives, cash,
+Dig with the joystick and press **BTN1** to plant a timed bomb. The team
+starts with two shared bomb slots and can upgrade to four in the shop.
+Blasts can trigger nearby bombs and hurt either miner. You share six lives, cash,
 explored terrain and treasure. Each miner respawns separately.
 
 The optional [two-board hardware self-test](docs/architecture/mini-bombers-plan.md#two-board-hardware-self-test)

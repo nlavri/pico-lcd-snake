@@ -3,6 +3,10 @@
 #include "peer_pacing.h"
 #include "peer_radio.h"
 
+// Both boards must agree on mine generation, collision rules and TNT actions.
+// Bump this when the simulation or packet layout becomes incompatible.
+enum { PEER_GAME_VERSION = 8 };
+
 // Keep a channel fixed for a room's lifetime. USB diagnostics may select
 // the next host channel while idle, including the SDK default for comparison.
 static const uint8_t peer_channels[] = {11, 1, 6, 3};
@@ -347,7 +351,7 @@ static bool peer_poll(void)
             break;
         }
         if (n != PEER_BYTES+4 || from.sin_addr.s_addr != other.sin_addr.s_addr ||
-            from.sin_port != other.sin_port || packet[0] != 4 || packet[1] != !host ||
+            from.sin_port != other.sin_port || packet[0] != PEER_GAME_VERSION || packet[1] != !host ||
             packet[2] != room/256 || packet[3] != room%256) continue;
 #if APP_COOP_SELFTEST
         if (blackout) continue;
@@ -387,7 +391,7 @@ static bool peer_poll(void)
 #endif
     if (now-last_tx >= pdMS_TO_TICKS(interval_ms))
     {
-        packet[0]=4; packet[1]=host; packet[2]=room/256; packet[3]=room%256;
+        packet[0]=PEER_GAME_VERSION; packet[1]=host; packet[2]=room/256; packet[3]=room%256;
         taskENTER_CRITICAL();
         memcpy(packet+4,peer.tx,PEER_BYTES);
         peer.urgent = false;

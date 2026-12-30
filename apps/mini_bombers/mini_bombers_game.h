@@ -8,7 +8,12 @@ enum
 {
     MINI_BOMBERS_COLUMNS = 96,
     MINI_BOMBERS_ROWS = 64,
+    MINI_BOMBERS_CAVE_HALF_WIDTH = 2,
+    MINI_BOMBERS_CAVE_DEPTH = 3,
     MINI_BOMBERS_MAX_BOMBS = 8,
+    MINI_BOMBERS_TNT_RANGE = 4,
+    MINI_BOMBERS_TNT_CELLS = MINI_BOMBERS_TNT_RANGE * 2,
+    MINI_BOMBERS_FLAME_TICKS = 4,
     MINI_BOMBERS_MAX_ENEMIES = 10,
     MINI_BOMBERS_TREASURE_COUNT = 48,
     MINI_BOMBERS_MAX_RANGE = 5,
@@ -34,7 +39,23 @@ typedef enum MiniBombersTile
     MINI_BOMBERS_PUDDLE,
     MINI_BOMBERS_LAKE,
     MINI_BOMBERS_FALL_POOL,
+    MINI_BOMBERS_MARSH,
+    MINI_BOMBERS_FUNGUS,
+    MINI_BOMBERS_CRACK,
+    MINI_BOMBERS_SEALED,
+    MINI_BOMBERS_RELIC,
 } MiniBombersTile;
+
+static inline bool mini_bombers_deep_water(MiniBombersTile tile)
+{
+    return tile == MINI_BOMBERS_STREAM || tile == MINI_BOMBERS_LAKE ||
+        tile == MINI_BOMBERS_FALL_POOL;
+}
+
+static inline bool mini_bombers_blocks_miner(MiniBombersTile tile)
+{
+    return tile == MINI_BOMBERS_ROCK || tile == MINI_BOMBERS_SEALED || mini_bombers_deep_water(tile);
+}
 
 typedef enum MiniBombersDirection
 {
@@ -68,9 +89,10 @@ typedef struct MiniBombersBomb
     int8_t x;
     int8_t y;
     bool active;
+    uint8_t aim; // 0 is a round bomb. 1..8 run clockwise from grid north.
 } MiniBombersBomb;
 
-enum { MINI_SPIDER, MINI_BAT, MINI_SLIME, MINI_ENEMY_KINDS };
+enum { MINI_SPIDER, MINI_BAT, MINI_SLIME, MINI_BEETLE, MINI_ENEMY_KINDS };
 
 typedef struct MiniBombersEnemy
 {
@@ -99,7 +121,7 @@ typedef struct MiniBombersMiner
     uint16_t stride;
     int8_t facing_x, facing_y;
     MiniBombersDirection player_facing;
-    uint8_t id;
+    uint8_t id, tnt;
 } MiniBombersMiner;
 
 typedef struct MiniBombersGame
@@ -131,6 +153,27 @@ typedef struct MiniBombersGame
     MiniBombersStatus status;
 } MiniBombersGame;
 
+// The waterfall pool remains diagonally adjacent after the gate is dug out.
+static inline bool mini_bombers_cave_door(const MiniBombersGame *g, int col, int row, MiniBombersTile tile)
+{
+    return tile==MINI_BOMBERS_CRACK || (tile==MINI_BOMBERS_FLOOR &&
+        col+1<MINI_BOMBERS_COLUMNS && row+1<MINI_BOMBERS_ROWS &&
+        g->tiles[row+1][col+1]==MINI_BOMBERS_FALL_POOL);
+}
+
+// Extend the river visually through the boundary. Keep the simulation's
+// solid rim intact, including for creatures that can fly or swim.
+static inline MiniBombersTile mini_bombers_visible_tile(const MiniBombersGame *g,
+    int x, int y)
+{
+    if (x==0 || x==MINI_BOMBERS_COLUMNS-1)
+    {
+        const int bank=x==0 ? 1 : MINI_BOMBERS_COLUMNS-2;
+        if (mini_bombers_deep_water(g->tiles[y][bank])) return MINI_BOMBERS_STREAM;
+    }
+    return g->tiles[y][x];
+}
+
 int mini_bombers_step_left(const MiniBombersGame *game);
 void mini_bombers_swap_miners(MiniBombersGame *game);
 void mini_bombers_game_init(
@@ -138,11 +181,17 @@ void mini_bombers_game_init(
     MiniBombersRandomSource random_source,
     void *random_context);
 void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level);
-int mini_bombers_bank_distance(int row, unsigned level);
+int mini_bombers_valley(int sector, unsigned level);
+int mini_bombers_river_row(int x, int sector, unsigned level);
 bool mini_bombers_game_move(
     MiniBombersGame *game,
     MiniBombersDirection direction);
+bool mini_bombers_can_plant(const MiniBombersGame *game);
 bool mini_bombers_game_place_bomb(MiniBombersGame *game);
+bool mini_bombers_place_tnt(MiniBombersGame *game, unsigned aim);
+typedef struct { int8_t x, y; } BlastCell;
+unsigned mini_bombers_tnt_path(const MiniBombersGame *game, int x, int y,
+    unsigned aim, BlastCell cells[MINI_BOMBERS_TNT_CELLS]);
 bool mini_bombers_walk(MiniBombersGame *game, int sx, int sy,
     bool iso, uint32_t elapsed_ms);
 void mini_bombers_preview_walk(MiniBombersGame *snapshot, int sx, int sy,
@@ -152,6 +201,7 @@ bool mini_bombers_game_is_revealed(
     const MiniBombersGame *game,
     int x,
     int y);
+uint8_t mini_bombers_flame_ticks(const MiniBombersGame *game, int x, int y);
 bool mini_bombers_game_has_flame(
     const MiniBombersGame *game,
     int x,

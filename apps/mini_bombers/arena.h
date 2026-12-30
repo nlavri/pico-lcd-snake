@@ -32,8 +32,9 @@ typedef struct {
     uint16_t pin, round;
     uint8_t digit, bomb, consumed, remote_bomb;
     uint8_t purchase, receipt, item;
+    uint8_t tnt_aim, tnt_seq, remote_tnt;
     bool stalled, shopping, done, other_done, launching;
-    bool host, editing, ready, playing, busy, discovering;
+    bool host, editing, playing, busy, discovering;
 } Arena;
 
 uint32_t arena_pending(const Arena *a);
@@ -44,5 +45,6 @@ void arena_test_report(void);
 void arena_init(Arena *a, bool host, uint16_t pin);
 void arena_buy(Arena *a, MiniBombersGame *game, uint8_t item);
 void arena_action(Arena *a, MiniBombersGame *game);
+bool arena_tnt(Arena *a, unsigned aim);
 void arena_update(Arena *a, MiniBombersGame *game, const NetworkServiceApi *net,
     bool iso, int sx, int sy, uint32_t elapsed);

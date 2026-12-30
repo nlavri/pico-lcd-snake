@@ -62,6 +62,7 @@ typedef enum AppStatePolicy
 } AppStatePolicy;
 
 typedef struct Application Application;
+typedef void (*WaitForRows)(unsigned end_row);
 
 typedef struct AppContext
 {
@@ -100,9 +101,21 @@ struct Application
     // Optional Core 1 policy. Capture into independent, aligned storage on
     // Core 0. Return false to render the current screen synchronously.
     bool (*capture_render)(const void *state, void *snapshot, size_t capacity);
+    // Optional ordered renderer. When wait_rows is provided, call it before
+    // touching unreleased rows. Return this frame's LED color (0xRRGGBB).
+    uint32_t (*render_rows)(const void *snapshot, DisplaySurface *surface, WaitForRows wait_rows);
     // Runs on Core 0 only for frames belonging to the current activation.
     void (*render_complete)(void *state, uint32_t duration_us);
 };
+
+// Both render paths produce frame metadata without accessing hardware.
+static inline uint32_t app_render_frame(const Application *app, const void *state,
+    DisplaySurface *surface, WaitForRows wait_rows)
+{
+    if (app->render_rows) return app->render_rows(state,surface,wait_rows);
+    app->render(state,surface);
+    return 0;
+}
 
 static inline bool app_is_available(
     const Application *application,

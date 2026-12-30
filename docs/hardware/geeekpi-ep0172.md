@@ -37,6 +37,32 @@ changing the shared application renderer.
 BTN1+BTN2 held for 750 ms is the global Home gesture because this kit exposes
 neither a dedicated A button nor a joystick-click switch.
 
+## LCD readback and backlight tests
+
+On the tested Pico 2 W kit, the controller accepted manual brightness
+commands but the white test field looked the same at 5% and 100%. The
+test disabled adaptive brightness with `55 00`, tried both `53 24` and
+`53 2C`, and alternated `51 0D` with `51 FF`. A separate readback test
+returned `24` from `54` and both programmed values (`E5` and `19`) from
+`52`. A working register does not establish a connection to the physical
+backlight. No dedicated backlight or TE pin appears in the vendor pinout.
+
+The same kit returned live scanlines with `45` (GSCAN). With DMA idle,
+send the command MSB first, release GP3 after the last rising edge, then
+sample while SCK is low before each next rising edge. Hold CS low through
+the read. Both GP3 and GP4 returned identical data with one weak pull-down
+and the other input floating. Keep GP4 input-only. Check `0B` and `0C`
+against MADCTL `28` and COLMOD `55` before trusting the scan counter.
+For this software-clocked test, the 24 sampled bits gave the line number
+after a right shift of seven. Other SPI sampling schemes may align differently.
+
+With the Doom frame-rate setting `B1 40 10` applied to the running display,
+the counter wrapped about every 26.55 ms (37.7 Hz) and reached 483.
+Individual samples occasionally jumped. Reject implausible jumps and
+bound any wait for wrap. The landscape window swaps the panel axes, so a
+wrap alone does not guarantee a tear-free horizontal transfer. The ordinary
+apps and Doom drivers do not yet use this readback.
+
 ## Display and memory design
 
 A native 480 x 320 RGB565 framebuffer consumes 307,200 bytes, more than the
@@ -57,10 +83,15 @@ pointer event and supplements rather than replaces the physical controls.
 
 The RGB LED is initialized through the Pico SDK status-LED driver, which uses
 a small PIO program for the WS2812 protocol. It shows dim blue during boot,
-green once startup completes, and red after a fatal startup error.
+then switches off on success or turns red after a fatal startup error.
+During Mini Bombers play, the hottest visible flame sets the LED color for
+each submitted frame, peaking at RGB (40, 24, 4). The UI task applies the color after the display accepts
+the frame. Menus and other apps return it to off. A 400 ms timeout clears
+the LED if frame submission stops.
 
 ## Sources
 
 - [EP-0172 vendor wiki](https://wiki.52pi.com/index.php?title=EP-0172)
 - [GeeekPi reference firmware](https://github.com/geeekpi/pico_breadboard_kit)
+- [ST7796S datasheet, serial reads and commands 35h through 55h](https://files.waveshare.com/wiki/common/ST7796S_Datasheet.pdf)
 - [Adafruit ST7796S initialization reference](https://github.com/adafruit/Adafruit-ST7735-Library/blob/master/Adafruit_ST7796S.cpp)

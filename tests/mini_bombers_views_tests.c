@@ -226,17 +226,204 @@ static void check_views(uint16_t width, uint16_t height)
             views[i]->render(states[i], &surfaces[i]);
             memcpy(before,surfaces[i].pixels,bytes);
             const int front = 2*MINI_BOMBERS_COLUMNS+2;
+            // Exercise a high ridge. An isolated boulder is low enough
+            // that the sprite can be entirely above its silhouette.
+            game->tiles[1][2] = game->tiles[3][2] = MINI_BOMBERS_ROCK;
+            game->tiles[2][1] = game->tiles[2][3] = MINI_BOMBERS_ROCK;
             game->tiles[2][2] = MINI_BOMBERS_ROCK;
             game->revealed[front/8] = 1u << (front%8);
             views[i]->render(states[i], &surfaces[i]);
             const int center = (height+(height >= 300 ? 40 : 27))/2;
-            const int index = (center-3)*width + width/2;
-            assert(((uint16_t *)before)[index] != surfaces[i].pixels[index]);
+            // A single dark boot pixel can match the rock after RGB565
+            // rounding. Check the overlap across the sprite, then change
+            // the coat to prove the miner still shows through the cliff.
+            const int sprite=height>=300 ? 32 : height==135 ? 22 : 16;
+            int changed = 0, visible = 0;
+            for (int pass=0; pass<2; pass++)
+            {
+                for (int j=sprite/8; j<sprite*10/16; j++)
+                    for (int k=-sprite/4; k<sprite/4; k++)
+                    {
+                        const int index = (center-j)*width + width/2+k;
+                        if (((uint16_t *)before)[index] == surfaces[i].pixels[index]) continue;
+                        if (pass) visible++;
+                        else changed++;
+                    }
+                if (!pass)
+                {
+                    memcpy(before,surfaces[i].pixels,bytes);
+                    game->miner.id ^= 1;
+                    views[i]->render(states[i], &surfaces[i]);
+                }
+            }
+            assert(changed >= sprite/2 && visible >= sprite/8);
         }
         free(before);
         free(states[i]);
         free(surfaces[i].pixels);
     }
+}
+
+static AppResult press(const Application *app, void *state, InputButton button, int x, int y)
+{
+    const InputEvent e = {.button=button,.action=INPUT_PRESSED,.x=x,.y=y};
+    return app->handle_event(state,&e);
+}
+
+static void check_weapons(const Application *app, bool iso, bool small)
+{
+    AppContext ctx={.display_width=small ? 240 : 480,.display_height=small ? 135 : 320,
+        .analog_stick=!small};
+    void *state=calloc(1,app->state_size);
+    assert(app->start(state,&ctx));
+    MiniBombersGame *g=state;
+    press(app,state,INPUT_CLICK,0,0);
+    press(app,state,INPUT_B,0,0);
+    g->miner.player_x=g->miner.player_y=10;
+    memset(g->revealed,255,sizeof(g->revealed));
+    for (int y=6; y<=14; y++)
+        for (int x=6; x<=14; x++) g->tiles[y][x]=MINI_BOMBERS_FLOOR;
+    if (small)
+    {
+        press(app,state,INPUT_CLICK,0,0);
+        press(app,state,INPUT_CLICK,0,0);
+        assert(!g->bombs[0].active && g->miner.tnt==2);
+        press(app,state,INPUT_CLICK,0,0);
+        press(app,state,INPUT_RIGHT,0,0);
+    }
+    else
+    {
+        press(app,state,INPUT_TOUCH,348,25);
+        press(app,state,INPUT_B,0,0);
+        assert(!g->bombs[0].active && g->miner.tnt==2);
+        press(app,state,INPUT_B,0,0);
+        press(app,state,INPUT_RIGHT,0,0);
+        press(app,state,INPUT_RIGHT,0,0);
+        press(app,state,INPUT_CLICK,0,0);
+        ctx.stick_x=ctx.stick_y=1650;
+    }
+    app->update(state,60);
+    assert(!g->miner.offset_x && !g->miner.offset_y);
+    DisplaySurface screen={calloc(ctx.display_width*ctx.display_height,2),ctx.display_width,ctx.display_height};
+    app->render(state,&screen);
+    // The first cell lies one step down-right on the flat valley floor.
+    // The top-down camera is clamped against the left edge at column 10.
+    const int first=iso ? 85*240+136 : 91*240+115;
+    if (small) assert(screen.pixels[first]==__builtin_bswap16(0x6961));
+    press(app,state,small ? INPUT_A : INPUT_CLICK,0,0);
+    assert(g->bombs[0].active && g->bombs[0].aim==(iso ? 3 : 4) && g->miner.tnt==1);
+    app->render(state,&screen);
+    if (small) assert(screen.pixels[first]==__builtin_bswap16(0xfaa4));
+    g->bombs[0].active=false;
+    press(app,state,small ? INPUT_A : INPUT_CLICK,0,0);
+    assert(g->bombs[0].active && !g->bombs[0].aim && g->miner.tnt==1);
+    free(screen.pixels);
+    free(state);
+}
+
+static void check_map(const Application *app, int w, int h)
+{
+    AppContext context = {.display_width=w,.display_height=h,.analog_stick=true,.stick_x=1800};
+    const int k = w/240, bottom = h-20*k;
+    const size_t bytes = w*h*sizeof(uint16_t);
+    DisplaySurface screen = {calloc(w*h,2),w,h};
+    void *state = calloc(1,app->state_size);
+    void *before = malloc(bytes);
+    assert(app->start(state,&context));
+    press(app,state,INPUT_A,0,0);
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_A,0,0);
+    MiniBombersGame *g = state;
+    assert(g->bombs[0].active);
+    const MiniBombersGame paused = *g;
+    press(app,state,INPUT_B,0,0);
+    assert(app->update(state,2000)==APP_RESULT_CONTINUE);
+    assert(!memcmp(&paused,g,sizeof(paused)));
+
+    // Each entrance stays hidden until its own tile is explored. Its icon
+    // stays identical through opening the door and collecting the chest.
+    int gates=0;
+    for (int y=2; y<MINI_BOMBERS_ROWS; ++y)
+        for (int x=0; x<MINI_BOMBERS_COLUMNS-1; ++x)
+        {
+            if (g->tiles[y][x]!=MINI_BOMBERS_CRACK) continue;
+            gates++;
+            const bool iso=app==&mini_bombers_iso_application;
+            const int cx=87*k+(iso ? (x-y-16)*k : (3*x+1)*k/2-72*k);
+            const int cy=(h-21*k)/2+(iso ? (x+y)*k/2 : (5*y+2)*k/4)-40*k;
+            const int post=cy*w+cx-3*k;
+            const uint16_t orange=__builtin_bswap16(0xfb84);
+            assert(!mini_bombers_game_is_revealed(g,x,y));
+            app->render(state,&screen);
+            assert(screen.pixels[post]!=orange && screen.pixels[post+6*k]!=orange);
+            memcpy(before,screen.pixels,bytes);
+            g->tiles[y][x]=MINI_BOMBERS_FLOOR;
+            app->render(state,&screen);
+            assert(!memcmp(before,screen.pixels,bytes));
+
+            g->tiles[y][x]=MINI_BOMBERS_CRACK;
+            const int door=y*MINI_BOMBERS_COLUMNS+x;
+            g->revealed[door/8] |= 1u << (door%8);
+            app->render(state,&screen);
+            assert(screen.pixels[post]==orange && screen.pixels[post+6*k]==orange);
+            memcpy(before,screen.pixels,bytes);
+            g->tiles[y][x]=MINI_BOMBERS_FLOOR;
+            const int chest=(y-2)*MINI_BOMBERS_COLUMNS+x+1;
+            g->revealed[chest/8] |= 1u << (chest%8);
+            for (int taken=0; taken<2; ++taken)
+            {
+                g->tiles[y-2][x+1]=taken ? MINI_BOMBERS_FLOOR : MINI_BOMBERS_RELIC;
+                app->render(state,&screen);
+                for (int j=-4*k; j<=4*k; ++j)
+                {
+                    const int start=(cy+j)*w+cx-4*k;
+                    assert(!memcmp((uint16_t *)before+start,screen.pixels+start,
+                        (8*k+1)*sizeof(uint16_t)));
+                }
+            }
+            *g=paused;
+        }
+    assert(gates==2);
+    // Other unknown tiles are indistinguishable and dug-out exits appear only
+    // after discovery. A buried exit is the same colour as ordinary dirt.
+    const int cell = 25*MINI_BOMBERS_COLUMNS+40;
+    for (int known=0; known<2; known++)
+    {
+        if (known) g->revealed[cell/8] |= 1u << (cell%8);
+        g->tiles[25][40] = MINI_BOMBERS_DIRT;
+        app->render(state,&screen);
+        memcpy(before,screen.pixels,bytes);
+        g->tiles[25][40] = MINI_BOMBERS_HIDDEN_EXIT;
+        app->render(state,&screen);
+        assert(!memcmp(before,screen.pixels,bytes));
+        g->tiles[25][40] = MINI_BOMBERS_OPEN_EXIT;
+        app->render(state,&screen);
+        assert((memcmp(before,screen.pixels,bytes)!=0)==known);
+        g->tiles[25][40] = MINI_BOMBERS_BRIDGE;
+        app->render(state,&screen);
+        assert((memcmp(before,screen.pixels,bytes)!=0)==known);
+    }
+    // Open Controls, back out, then double-tap Leave. The second tap
+    // must cancel the prompt. A press on Resume returns to the same game.
+    press(app,state,INPUT_RIGHT,0,0);
+    press(app,state,INPUT_A,0,0);
+    app->render(state,&screen);
+    assert(press(app,state,INPUT_B,0,0)==APP_RESULT_REDRAW);
+    assert(press(app,state,INPUT_TOUCH,w-32*k,bottom)==APP_RESULT_REDRAW);
+    app->render(state,&screen);
+    assert(press(app,state,INPUT_TOUCH,w-32*k,bottom)==APP_RESULT_REDRAW);
+    assert(press(app,state,INPUT_TOUCH,32*k,bottom)==APP_RESULT_REDRAW);
+    app->update(state,90);
+    assert(g->bombs[0].fuse_ms < paused.bombs[0].fuse_ms);
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_LEFT,0,0);
+    press(app,state,INPUT_CLICK,0,0);
+    press(app,state,INPUT_LEFT,0,0);
+    assert(press(app,state,INPUT_A,0,0)==APP_RESULT_HOME);
+    app->stop(state);
+    free(before);
+    free(state);
+    free(screen.pixels);
 }
 
 static int current;
@@ -347,10 +534,61 @@ static void check_ally_height(void)
     free(state);
 }
 
-static void check_coop(void)
+static void check_pocket_menu(const Application *app)
+{
+    const NetworkServiceApi net={.peer_start=start_peer,.peer_stop=stop_peer,
+        .peer_discover=discover_peer,.peer_exchange=exchange};
+    AppContext ctx={.network=&net,.display_width=240,.display_height=135};
+    void *state=calloc(1,app->state_size);
+    DisplaySurface screen={calloc(240*135,2),240,135};
+    MiniBombersStats stats;
+    assert(app->start(state,&ctx));
+    for (int i=0; i<5; i++)
+    {
+        app->render(state,&screen);
+        assert(press(app,state,INPUT_DOWN,0,0)==APP_RESULT_REDRAW);
+        assert(!mini_bombers_stats(state,&stats));
+    }
+    press(app,state,INPUT_LEFT,0,0);
+    assert(mini_bombers_stats(state,&stats) && stats.host);
+    app->render(state,&screen);
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_RIGHT,0,0);
+    app->render(state,&screen);
+    assert(mini_bombers_stats(state,&stats) && !stats.host);
+    // Zero is a valid joystick PIN even before the first digit change.
+    const int initial=starts;
+    expected_pin=0;
+    press(app,state,INPUT_A,0,0);
+    assert(starts==initial+1);
+    expected_pin=PEER_PIN_DIGITS==1 ? 9 : 19;
+    press(app,state,INPUT_B,0,0);
+    assert(!mini_bombers_stats(state,&stats));
+    press(app,state,INPUT_A,0,0);
+    app->render(state,&screen);
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_RIGHT,0,0);
+    press(app,state,INPUT_A,0,0);
+    for (int i=0; i<4; i++)
+    {
+        assert(press(app,state,INPUT_UP,0,0)==APP_RESULT_REDRAW);
+        app->render(state,&screen);
+    }
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_A,0,0);
+    assert(((MiniBombersGame *)state)->bombs[0].active);
+    app->stop(state);
+    free(screen.pixels);
+    free(state);
+}
+
+static void check_coop(bool digital_guest)
 {
     const NetworkServiceApi net = {.peer_start=start_peer,.peer_stop=stop_peer,.peer_exchange=exchange};
     AppContext context = {.network=&net,.analog_stick=true,.display_width=480,.display_height=320};
+    AppContext pocket={.network=&net,.display_width=240,.display_height=135};
     const Application *apps[] = {&mini_bombers_application,&mini_bombers_iso_application};
     void *states[2];
     DisplaySurface screen = {calloc(480*320,sizeof(uint16_t)),480,320};
@@ -364,7 +602,7 @@ static void check_coop(void)
     {
         links[i] = (PeerSnapshot){.status=PEER_LINKED,.room=4381};
         states[i] = calloc(1,apps[i]->state_size);
-        assert(apps[i]->start(states[i],&context));
+        assert(apps[i]->start(states[i],digital_guest && i ? &pocket : &context));
         for (size_t j=0;j<(i ? sizeof(join)/sizeof(join[0]) : 1);j++)
         {
             const InputEvent e = {.button=i ? join[j] : INPUT_LEFT,.action=INPUT_PRESSED};
@@ -379,7 +617,8 @@ static void check_coop(void)
             void *state = states[current];
             if (tick==6 && current==1)
             {
-                const InputEvent tap = {.button=INPUT_TOUCH,.action=INPUT_PRESSED,.x=100,.y=110};
+                const InputEvent tap = {.button=digital_guest ? INPUT_A : INPUT_TOUCH,
+                    .action=INPUT_PRESSED,.x=100,.y=110};
                 app->handle_event(state,&tap);
             }
             if (tick==8)
@@ -392,12 +631,41 @@ static void check_coop(void)
                 const InputEvent hold = {.button=INPUT_RIGHT,.action=INPUT_REPEAT};
                 assert(app->handle_event(state,&hold)==APP_RESULT_CONTINUE);
             }
-            if (tick==3 || tick==15)
+            if (digital_guest && current==1)
+            {
+                if (tick==26 || tick==44) press(app,state,INPUT_RIGHT,0,0);
+                if (tick==47) app->handle_event(state,&(InputEvent){
+                    .button=INPUT_RIGHT,.action=INPUT_RELEASED});
+            }
+            if (tick==28 && current==1) press(app,state,INPUT_B,0,0);
+            if (tick>=28 && tick<40 && current==1)
+            {
+                MiniBombersStats stats;
+                assert(mini_bombers_stats(state,&stats) && !strcmp(stats.phase,"map"));
+                context.stick_x = 1900;
+            }
+            else context.stick_x = 0;
+            if (tick==40 && current==1) press(app,state,INPUT_B,0,0);
+            if (tick==3)
+            {
+                MiniBombersStats stats;
+                assert(mini_bombers_stats(state,&stats) && !strcmp(stats.phase,"shop"));
+                assert(((MiniBombersGame *)state)->cash==500);
+            }
+            if (tick==15)
             {
                 const InputEvent press = {.button=INPUT_A,.action=INPUT_PRESSED};
                 app->handle_event(state,&press);
             }
             app->update(state,33);
+            if (tick>=28 && tick<40 && current==1)
+                assert(links[0].bytes[12]==0 && links[0].bytes[13]==0);
+            if (digital_guest && current==1 && tick>=26)
+            {
+                const bool moving=tick<28 || (tick>=44 && tick<47);
+                assert(links[0].bytes[12]==(moving ? 1900/16 : 0));
+                assert(links[0].bytes[13]==0);
+            }
             if (tick%4==0)
             {
                 max_align_t snapshot[8192/sizeof(max_align_t)];
@@ -453,12 +721,205 @@ static void check_coop(void)
     assert(starts+cancellations==stops);
 }
 
+// Stand in for a slow DMA reader. Until a row is handed over, its previous
+// pixels must survive every step of the ordered render.
+static DisplaySurface fenced;
+static unsigned released;
+static void release_rows(unsigned end)
+{
+    assert(end >= released && end <= fenced.height);
+    for (unsigned i=released*fenced.width; i<end*fenced.width; i++)
+        assert(fenced.pixels[i] == 0x55aa);
+    released = end;
+}
+
+static void check_cave_view(const Application *app, int width, int height)
+{
+    void *state=calloc(1,app->state_size);
+    AppContext context={.display_width=width,.display_height=height};
+    assert(app->start(state,&context));
+    press(app,state,INPUT_A,0,0);
+    press(app,state,INPUT_B,0,0);
+    MiniBombersGame *g=state;
+    int x=0,y=0;
+    for (int row=1; row<MINI_BOMBERS_ROWS-1 && !x; row++)
+        for (int col=1; col<MINI_BOMBERS_COLUMNS-1; col++)
+            if (g->tiles[row][col]==MINI_BOMBERS_CRACK) { x=col; y=row; break; }
+    assert(x && y);
+    const int pixels=width*height;
+    DisplaySurface full={calloc(pixels,2),width,height};
+    fenced=(DisplaySurface){calloc(pixels,2),width,height};
+    g->miner.player_x=x-1;
+    g->miner.player_y=y;
+    memset(g->revealed,0,sizeof(g->revealed));
+    assert(mini_bombers_game_move(g,MINI_BOMBERS_DIRECTION_RIGHT));
+    // The camera crosses the room, then clips it at either edge.
+    for (int i=-1; i<=5; i++)
+    {
+        g->miner.player_x=x+(i<0 ? -6 : i==5 ? 7 : i);
+        g->miner.player_y=y-(i<0 ? 0 : i%3);
+        released=0;
+        for (int j=0; j<pixels; j++) fenced.pixels[j]=0x55aa;
+        app->render_rows(state,&fenced,release_rows);
+        assert(released==fenced.height);
+        app->render(state,&full);
+        assert(!memcmp(full.pixels,fenced.pixels,pixels*2));
+    }
+    // Looking from the apron, opening a door must leave the entire roof
+    // intact, even with a teammate inside. Compare against actual sealed
+    // stone at the same camera position, without changing the open door.
+    g->miner.player_x=x-1;
+    g->miner.player_y=y;
+    g->coop=true;
+    g->partner=g->miner;
+    g->partner.id=1;
+    g->partner.player_x=x+1;
+    g->partner.player_y=y-2;
+    MiniBombersGame original=*g;
+    app->render(state,&full);
+    assert(!memcmp(&original,g,sizeof(original)));
+    g->partner.player_x=x+2;
+    app->render(state,&fenced);
+    assert(!memcmp(full.pixels,fenced.pixels,pixels*2));
+    g->coop=false;
+    app->render(state,&full);
+    for (int j=1; j<=MINI_BOMBERS_CAVE_DEPTH; j++)
+        for (int i=-MINI_BOMBERS_CAVE_HALF_WIDTH; i<=MINI_BOMBERS_CAVE_HALF_WIDTH; i++)
+            g->tiles[y-j][x+1+i]=MINI_BOMBERS_SEALED;
+    app->render(state,&fenced);
+    assert(!memcmp(full.pixels,fenced.pixels,pixels*2));
+    *g=original;
+    // After looting the chest, walk in, out and back in. The far colony
+    // affects the picture only while the local miner is under the roof.
+    g->tiles[y-2][x+1]=MINI_BOMBERS_FLOOR;
+    assert(g->tiles[y-1][x+3]==MINI_BOMBERS_FUNGUS);
+    for (int step=0; step<5; step++)
+    {
+        const bool inside=step%2;
+        if (step) assert(mini_bombers_game_move(g,inside ?
+            MINI_BOMBERS_DIRECTION_RIGHT : MINI_BOMBERS_DIRECTION_LEFT));
+        app->render(state,&full);
+        g->tiles[y-1][x+3]=MINI_BOMBERS_FLOOR;
+        app->render(state,&fenced);
+        int changed=0;
+        for (int j=0; j<pixels; j++) changed+=fenced.pixels[j]!=full.pixels[j];
+        assert(inside ? changed>=12 : changed==0);
+        g->tiles[y-1][x+3]=MINI_BOMBERS_FUNGUS;
+    }
+    free(full.pixels);
+    free(fenced.pixels);
+    free(state);
+}
+
+static void check_row_ownership(unsigned width, unsigned height)
+{
+    const Application *views[] = {&mini_bombers_application,&mini_bombers_iso_application};
+    max_align_t snapshot[8192/sizeof(max_align_t)];
+    assert(mini_bombers_prepare_benchmark(snapshot,sizeof(snapshot)));
+    MiniBombersGame *g = (void *)snapshot;
+    const unsigned pixels = width*height;
+    DisplaySurface full = {calloc(pixels,2),width,height};
+    fenced = (DisplaySurface){calloc(pixels,2),width,height};
+    for (int n=0; n<48; n++)
+    {
+        g->miner.player_x = 1+n*11%94;
+        g->miner.player_y = 1+n*7%62;
+        g->miner.offset_x = n*37%256-128;
+        g->miner.offset_y = n*61%256-128;
+        g->miner.dig_ms = 1+n*5%165;
+        g->miner.facing_y = 1;
+        g->partner = g->miner;
+        g->partner.id = 1;
+        g->partner.player_x++;
+        g->bombs[0] = (MiniBombersBomb){400,g->miner.player_x,g->miner.player_y,true,0};
+        g->flame_count = 1;
+        g->flames[0] = (MiniBombersFlame){g->miner.player_y*MINI_BOMBERS_COLUMNS+g->miner.player_x,3};
+        for (int i=0; i<2; i++)
+        {
+            released = 0;
+            for (unsigned j=0; j<pixels; j++) fenced.pixels[j] = 0x55aa;
+            views[i]->render_rows(snapshot,&fenced,release_rows);
+            assert(released == fenced.height);
+            views[i]->render(snapshot,&full);
+            assert(!memcmp(full.pixels,fenced.pixels,pixels*2));
+        }
+    }
+    free(fenced.pixels);
+    free(full.pixels);
+}
+
+static void check_explosion_led(const Application *app)
+{
+    DisplaySurface surface = {calloc(480*320,2),480,320};
+    AppContext context = {.display_width=480,.display_height=320};
+    void *state = calloc(1,app->state_size);
+    assert(app->start(state,&context));
+    MiniBombersGame *g = state;
+    const InputEvent ok = {.button=INPUT_CLICK,.action=INPUT_PRESSED};
+    const InputEvent back = {.button=INPUT_B,.action=INPUT_PRESSED};
+    assert(!app_render_frame(app,state,&surface,NULL)); // Help.
+    app->handle_event(state,&ok);
+    assert(!app_render_frame(app,state,&surface,NULL)); // Shop.
+    app->handle_event(state,&back);
+    assert(!app_render_frame(app,state,&surface,NULL));
+    app->handle_event(state,&ok);
+    assert(!app_render_frame(app,state,&surface,NULL)); // Burning fuse.
+    mini_bombers_game_update(g,g->bomb_fuse_ms);
+    const uint32_t flash = app_render_frame(app,state,&surface,NULL);
+    assert(flash==0x281804); // Half-power peak on the EP-0172 RGB LED.
+    app->handle_event(state,&back);
+    assert(!app_render_frame(app,state,&surface,NULL)); // Pause during an explosion.
+    app->handle_event(state,&back);
+    assert(app_render_frame(app,state,&surface,NULL)==flash);
+    uint32_t previous=flash;
+    for (int i=1; i<=MINI_BOMBERS_FLAME_TICKS; i++)
+    {
+        mini_bombers_game_update(g,90);
+        const uint32_t rgb=app_render_frame(app,state,&surface,NULL);
+        assert(rgb < previous && (rgb!=0)==(i<MINI_BOMBERS_FLAME_TICKS));
+        previous=rgb;
+    }
+    // A distant explosion in a fully explored mine stays dark locally.
+    memset(g->revealed,255,sizeof(g->revealed));
+    g->flame_count=1;
+    g->flames[0]=(MiniBombersFlame){55*MINI_BOMBERS_COLUMNS+85,4};
+    assert(!app_render_frame(app,state,&surface,NULL));
+    g->flame_count=3;
+    g->flames[1]=(MiniBombersFlame){MINI_BOMBERS_COLUMNS+1,1};
+    g->flames[2]=(MiniBombersFlame){MINI_BOMBERS_COLUMNS+2,4};
+    assert(app_render_frame(app,state,&surface,NULL)==flash);
+    g->status=MINI_BOMBERS_LOST;
+    assert(!app_render_frame(app,state,&surface,NULL));
+    free(state);
+    free(surface.pixels);
+}
+
 int main(void)
 {
+    for (int small=0; small<2; small++)
+    {
+        check_weapons(&mini_bombers_application,false,small);
+        check_weapons(&mini_bombers_iso_application,true,small);
+    }
+    check_explosion_led(&mini_bombers_application);
+    check_explosion_led(&mini_bombers_iso_application);
+    const int sizes[][2] = {{480,320},{240,135},{240,160},{240,240}};
+    for (int i=0; i<4; i++)
+    {
+        check_cave_view(&mini_bombers_application,sizes[i][0],sizes[i][1]);
+        check_cave_view(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
+        check_map(&mini_bombers_application,sizes[i][0],sizes[i][1]);
+        check_map(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
+    }
+    check_row_ownership(480,320);
+    check_row_ownership(240,135);
     check_pairing(&mini_bombers_application);
     check_pairing(&mini_bombers_iso_application);
     assert(starts == 8);
-    check_coop();
+    check_pocket_menu(&mini_bombers_application);
+    check_pocket_menu(&mini_bombers_iso_application);
+    check_coop(false);
+    check_coop(true);
     check_ally_height();
     check_views(480, 320);
     check_views(240, 160);

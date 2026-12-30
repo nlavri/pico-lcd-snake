@@ -39,9 +39,10 @@ project(pico-lcd C CXX ASM)
 pico_sdk_init()
 
 if(APP_COOP_SELFTEST)
-    if(NOT APP_COOP_QUICK_PIN OR NOT APP_ENABLE_MINI_BOMBERS OR
-       NOT PICO_BOARD STREQUAL "pico2_w" OR NOT APP_HARDWARE STREQUAL "geeekpi_ep0172")
-        message(FATAL_ERROR "Co-op self-test requires the Pico 2 W EP-0172 quick PIN build")
+    if(NOT APP_COOP_QUICK_PIN OR NOT APP_ENABLE_MINI_BOMBERS OR NOT
+       ((PICO_BOARD STREQUAL "pico2_w" AND APP_HARDWARE STREQUAL "geeekpi_ep0172") OR
+        (PICO_BOARD STREQUAL "pico_w" AND APP_HARDWARE STREQUAL "waveshare_pico_lcd_1_14")))
+        message(FATAL_ERROR "Co-op self-test requires quick PIN and a supported Wi-Fi test board")
     endif()
     add_compile_definitions(APP_COOP_SELFTEST=1)
 endif()

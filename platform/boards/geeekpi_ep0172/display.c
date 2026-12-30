@@ -3,12 +3,13 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "GUI_Paint.h"
+#include "native_text.h"
 #include "common/logger.h"
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
 #include "hardware/spi.h"
+#include "hardware/sync.h"
 #include "hardware/structs/spi.h"
 #include "pico/stdlib.h"
 
@@ -63,6 +64,38 @@ static const uint8_t *present_pixels;
 static uint32_t present_started_us;
 static uint32_t completed_present_count;
 static bool present_reported;
+#if APP_COOP_SELFTEST
+static unsigned checked_frames, damaged_frames;
+static uint32_t expected_crc;
+static bool checking;
+
+void display_test_stats(unsigned *checked, unsigned *errors)
+{
+    *checked = checked_frames;
+    *errors = damaged_frames;
+}
+
+// Sample every eighth frame. With the worker idle, fingerprint the source
+// using the same byte-wide DMA reads as the subsequent SPI transaction.
+static void check_source(void)
+{
+    static volatile uint8_t sink;
+    checking = (completed_present_count % 8) == 0;
+    channel_config_set_sniff_enable(&dma_config,checking);
+    if (!checking) return;
+    dma_channel_config copy = dma_config;
+    channel_config_set_dreq(&copy,DREQ_FORCE);
+    dma_channel_set_irq0_enabled(dma_channel,false);
+    dma_sniffer_enable(dma_channel,DMA_SNIFF_CTRL_CALC_VALUE_CRC32,false);
+    dma_sniffer_set_data_accumulator(0);
+    dma_channel_configure(dma_channel,&copy,&sink,present_pixels,sizeof(framebuffer),true);
+    dma_channel_wait_for_finish_blocking(dma_channel);
+    dma_channel_acknowledge_irq0(dma_channel);
+    dma_channel_set_irq0_enabled(dma_channel,true);
+    expected_crc = dma_sniffer_get_data_accumulator();
+    dma_sniffer_set_data_accumulator(0);
+}
+#endif
 
 static sFONT *waveshare_font(DisplayFont font)
 {
@@ -266,6 +299,9 @@ static void initialize_dma(void)
     channel_config_set_read_increment(&dma_config, true);
     channel_config_set_write_increment(&dma_config, false);
     channel_config_set_dreq(&dma_config, spi_get_dreq(spi0, true));
+#if APP_DISPLAY_ROW_FENCE
+    channel_config_set_high_priority(&dma_config,true);
+#endif
     dma_channel_set_irq0_enabled((uint)dma_channel, true);
     irq_add_shared_handler(
         DMA_IRQ_0,
@@ -366,6 +402,9 @@ void display_draw_text(
         target, x, y, text, DISPLAY_FONT_SMALL, foreground, background);
 }
 
+#if APP_DISPLAY_ROW_FENCE && defined(__GNUC__)
+__attribute__((optimize("O2")))
+#endif
 void display_draw_text_with_font(
     DisplaySurface *target,
     uint16_t x,
@@ -375,7 +414,12 @@ void display_draw_text_with_font(
     DisplayColor foreground,
     DisplayColor background)
 {
+#if APP_DISPLAY_ROW_FENCE
+    if (target == &surface &&
+        draw_native_text(target,x,y,text,waveshare_font(font),foreground,background)) return;
+#else
     (void)target;
+#endif
     Paint_DrawString_EN(
         x, y, text, waveshare_font(font), background, foreground);
 }
@@ -430,6 +474,9 @@ bool display_present_async(DisplaySurface *target)
     }
 
 #if EP0172_NATIVE_FRAMEBUFFER
+#if APP_COOP_SELFTEST
+    check_source();
+#endif
     frame_rows_complete = false;
     present_active = true;
     dma_channel_configure(
@@ -451,6 +498,18 @@ bool display_present_async(DisplaySurface *target)
     return true;
 }
 
+#if APP_DISPLAY_ROW_FENCE
+unsigned display_released_rows(void)
+{
+    // Called only during a native transfer. TRANS_COUNT decrements after
+    // each byte reaches the SPI FIFO. Core 0 cannot rearm DMA until the
+    // worker returns the frame, even when the completion IRQ fires early.
+    const uint32_t remaining = dma_channel_hw_addr(dma_channel)->transfer_count;
+    __dmb();
+    return (sizeof(framebuffer)-remaining) / sizeof(framebuffer[0]) / PHYSICAL_WIDTH;
+}
+#endif
+
 bool display_present_complete(void)
 {
     if (!present_active)
@@ -462,7 +521,19 @@ bool display_present_complete(void)
         return false;
     }
 
+#if APP_DISPLAY_ROW_FENCE
+    while (spi_is_readable(spi0)) (void)spi_get_hw(spi0)->dr;
+    spi_get_hw(spi0)->icr = SPI_SSPICR_RORIC_BITS;
+#endif
     lcd_select(false);
+#if APP_COOP_SELFTEST
+    if (checking)
+    {
+        checked_frames++;
+        if (expected_crc != dma_sniffer_get_data_accumulator()) damaged_frames++;
+        dma_sniffer_disable();
+    }
+#endif
     present_active = false;
     completed_present_count++;
     if (!present_reported && completed_present_count >= 8u)

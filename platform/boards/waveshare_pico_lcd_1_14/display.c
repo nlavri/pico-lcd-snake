@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "DEV_Config.h"
-#include "GUI_Paint.h"
+#include "native_text.h"
 #include "LCD_1in14.h"
 #include "rp2040/spi_dma.h"
 
@@ -139,6 +139,9 @@ void display_draw_text(
         background);
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O2")))
+#endif
 void display_draw_text_with_font(
     DisplaySurface *target,
     uint16_t x,
@@ -148,7 +151,8 @@ void display_draw_text_with_font(
     DisplayColor foreground,
     DisplayColor background)
 {
-    (void)target;
+    if (target == &surface &&
+        draw_native_text(target,x,y,text,waveshare_font(font),foreground,background)) return;
 
     // The Waveshare helper reverses its two color arguments internally.
     Paint_DrawString_EN(
@@ -203,6 +207,14 @@ bool display_present_async(DisplaySurface *target)
     }
     return true;
 }
+
+#if APP_DISPLAY_ROW_FENCE
+unsigned display_released_rows(void)
+{
+    return present_active ? platform_spi_dma_bytes_sent() / (surface.width*sizeof(uint16_t))
+                          : surface.height;
+}
+#endif
 
 bool display_present_complete(void)
 {

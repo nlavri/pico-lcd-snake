@@ -66,7 +66,14 @@ target_link_libraries(app_platform
         pico_flash
 )
 
+if(PICO_BOARD STREQUAL "pico_w" AND APP_HARDWARE STREQUAL "waveshare_pico_lcd_1_14")
+    target_compile_definitions(app_platform PUBLIC APP_DISPLAY_ROW_FENCE=1)
+endif()
+
 if(APP_HARDWARE STREQUAL "geeekpi_ep0172")
+    if(APP_ENABLE_SMP)
+        target_compile_definitions(app_platform PUBLIC APP_DISPLAY_ROW_FENCE=1)
+    endif()
     target_compile_definitions(app_platform PRIVATE
         PICO_DEFAULT_WS2812_PIN=12
         PICO_STATUS_LED_AVAILABLE=0

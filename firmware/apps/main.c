@@ -40,6 +40,26 @@ static StaticTask_t ui_task_storage;
 static StackType_t ui_task_stack[UI_TASK_STACK_DEPTH];
 static AppManager manager;
 static DisplaySurface *surface;
+static uint32_t led_rgb;
+#if APP_COOP_SELFTEST
+static unsigned led_flashes;
+#endif
+
+// Core 0 applies only accepted frames. A stopped display must never leave
+// a flash latched on the WS2812, even if the app stops requesting redraws.
+static void update_led(RenderResult frame, uint32_t now)
+{
+    static uint32_t last_lit;
+    if (!frame.presented && (!led_rgb || now-last_lit < 400)) return;
+    const uint32_t next = frame.presented ? frame.led_rgb : 0;
+    if (next) last_lit = now;
+    if (next == led_rgb) return;
+#if APP_COOP_SELFTEST
+    if (!led_rgb && next) led_flashes++;
+#endif
+    led_rgb = next;
+    platform_rgb_led_set(next >> 16, next >> 8, next);
+}
 
 #if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
 #if APP_COOP_SELFTEST
@@ -169,11 +189,10 @@ static void ui_task(void *parameter)
         test_stick(now_ms);
 #endif
         app_manager_update(&manager, elapsed_ms);
-#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
         const RenderResult result = render_service_poll(&manager);
+        update_led(result,now_ms);
+#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
         poll_game_stats(now_ms,elapsed_ms,result);
-#else
-        render_service_poll(&manager);
 #endif
         vTaskDelay(pdMS_TO_TICKS(5));
     }
@@ -311,7 +330,7 @@ int main(void)
 #if APP_ENABLE_SMP
     vTaskCoreAffinitySet(ui, 1u);
 #endif
-    platform_rgb_led_set(0, 24, 0);
+    platform_rgb_led_set(0, 0, 0);
     LOG_INFO("main", "application firmware initialized; starting FreeRTOS");
     vTaskStartScheduler();
     return enter_usb_bootloader();

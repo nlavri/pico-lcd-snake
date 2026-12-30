@@ -8,10 +8,10 @@ graphics are original. The firmware does not embed the DOS executable or game
 data. A later optional host-side converter may import assets from a user's own
 copy without committing those assets to this repository.
 
-The target is Pico 2 W with the 480 x 320 EP-0172 display. The same app must
-continue to compile for the RP2040 presets. Mini Bombers and SSH share the
-transient application-state slot, so their large working sets never occupy
-SRAM at the same time. Wi-Fi services remain available for future multiplayer.
+The primary targets are Pico 2 W with the 480 × 320 EP-0172 display and
+Pico W with the 240 × 135 Waveshare display. Mini Bombers and SSH share
+the transient application-state slot. The network service stays active
+for direct Wi-Fi co-op.
 
 ## Milestone 1: exploration core
 
@@ -19,6 +19,33 @@ Implemented in the first playable adaptation:
 
 - a scrolling 96 x 64 destructible mine with 12-pixel EP-0172 tiles;
 - compact bit-packed fog of war that opens around the player;
+- three rivers crossed by a continuous winding track. The miner's footprint
+  and guest preview both stop at deep water. Puddles and bridges are walkable.
+  The map marks crossings only after discovery. Reedy mud slows movement by
+  40% in both the authoritative simulation and the guest preview.
+  Where a river meets the perimeter, the game and map draw water over the
+  solid boundary. The simulation still blocks every creature at that edge.
+- two sealed 5×3 chambers per mine. Digging or blasting the orange timber
+  gate beside a waterfall removes its split boards. Each chest grants $300
+  and one TNT charge to its finder. Both views use the waterfall pools and
+  local miner position to draw solid rock over unoccupied rooms, including
+  rooms occupied only by the other player. At the threshold and inside,
+  ISO blends the roof ridges and front walls into the framebuffer, leaving
+  the sill solid. The 64-byte roof mask is temporary. The shared collision
+  grid, explored map and chest state persist when the miner steps outside.
+  The map draws an arch only for a revealed entrance tile. Opening the gate
+  and collecting the chest leave its marker unchanged.
+- connected earth and rock formations, glowing fungus, cave beetles and
+  ripples in world coordinates. Both views use the same collision grid.
+  ISO rock height follows adjacent rock cells. Two-pixel strips connect
+  the skyline to the base, with loose stones along exposed edges. These
+  details do not change navigation or the network simulation. Both views
+  derive old retaining walls from permanent landmarks and exposed rock
+  faces, shading the courses with the same mineral palette as the ridge.
+  Wall lamps require a dry mounting point on the masonry. The ISO
+  track joins adjacent tiles at their shared elevation and uses rounded
+  spans to avoid directional marks. No extra level storage or network data
+  is required.
 - a randomized buried exit in the distant part of the level;
 - optional treasure that increases cash rather than gating victory;
 - roaming monsters, three lives, respawning, bombs, blast blocking, and chain
@@ -51,13 +78,13 @@ collecting every treasure is deliberately not required.
 - Define compact input, snapshot, round-start, and checksum packets.
 - Keep Wi-Fi active while Mini Bombers owns the shared transient app state.
 - The first playable test uses a temporary WPA2 access point and a random
-  PIN. The Pico 2 W EP-0172 debug preset uses one digit for bench testing.
-  Other presets use four digits. Host and guest use 192.168.4.1 and 192.168.4.2 on UDP
+  PIN. The Pico 2 W EP-0172 and Pico W Waveshare 1.14 debug presets use
+  one digit for bench testing. Other normal presets use four digits. Host and guest use 192.168.4.1 and 192.168.4.2 on UDP
   port 41772. The network task owns the radio and copies the latest packets
   between the socket and the app. No game credentials are saved.
-- The guest begins scanning when the keypad opens. Association waits for
-  a single tap in quick mode or confirmation of all four digits in normal
-  mode. Zero is valid in either mode. If discovery missed the
+- The guest begins scanning when PIN entry opens. Digital boards use
+  up/down and A to confirm. The touchscreen also supports a single tap in
+  quick mode or confirmation of all four digits in normal mode. Zero is valid in either mode. If discovery missed the
   host, scan again after submission. Join by SSID using the SDK's asynchronous
   helper. Back cancels the scan and restores normal Wi-Fi.
 - The normal send interval is 30 ms. Guest starts, stops and sharp changes
@@ -72,6 +99,11 @@ collecting every treasure is deliberately not required.
 - Co-op uses the room and round numbers to seed identical mines. Each board
   runs 33 ms simulation ticks in host-first order and follows its local miner.
   The guest sends stick axes, projection, bomb counter and applied tick.
+  In the mine, guest bytes 16 and 17 repeat the TNT request number and
+  grid direction until the turn arrives. The host deduplicates requests
+  and records the direction in the existing action byte. Each miner has two
+  charges per level. Preview and detonation use the same bounded trace.
+  The host and guest can aim in different screen projections.
   The host orders inputs and repeats sixteen turns in a 112-byte payload. It
   pauses before overwriting an unacknowledged turn. Short outages recover
   through replay. Rejoining from a fresh game requires a new session.
@@ -82,17 +114,22 @@ collecting every treasure is deliberately not required.
 - The host echoes the last guest sequence applied in a turn in bytes 12–15.
   The guest discards steering samples through that sequence and replays
   at most 66 ms of newer input on the render worker's snapshot. Every
-  preview starts from confirmed state. It stops at walls, unrevealed ground,
+  preview starts from confirmed state. It stops at walls, deep water, unrevealed ground,
   digging, pickups, hazards and exits. Bombs and damage stay authoritative.
   The guest reuses the host history allocation for 16 local samples.
   A respawn or 100 ms without a new turn clears the preview, including
   when the host still sends packets but cannot advance.
-- Before each mine, the shop reuses the turn history space for the team
+- Pairing opens the team shop automatically. Only the shop requires both
+  players to confirm. Before each mine, it reuses the turn history space for the team
   balance and equipment. The guest repeats one purchase until the host
-  acknowledges it. Both players confirm readiness before the host sends
+  acknowledges it. Once both players finish shopping, the host sends
   the final loadout and waits for the guest to exit the shop.
 - Shared lives, cash, fog, monsters and chain reactions use the solo engine.
   Either miner can finish the level. The host advances or restarts the team.
+- The BTN2 map is local to each board and draws from the existing snapshot
+  after the previous LCD transfer finishes. Co-op exchanges neutral input
+  while the map is open and refreshes the map every six ticks. The menu
+  closes on a round transition. Solo play suspends simulation in the menu.
 - Implement the original-style competitive loop: corner spawns, timed treasure
   collection, player elimination, cash scoring, and a shop between rounds.
 
@@ -100,6 +137,11 @@ Touch remains optional for gameplay. Joystick and physical buttons are the
 canonical controls so both single-player and multiplayer behave consistently.
 
 ## Validation gates
+
+The host-side route test floods from spawn using the miner's collision rules.
+It checks access to all walkable and diggable cells, the exit and each bridge
+without adding a route buffer to the firmware. Both boards need the same
+simulation rules. Peer version 8 excludes builds with the smaller chamber layout.
 
 Each milestone must keep the pure game engine host-testable, build all three
 EP-0172 presets, remain within flash/SRAM budgets, and pass an extended run on
@@ -159,29 +201,57 @@ Keep the same board positions, roles and channel. Compare a minute of
 guest movement, host movement and simultaneous movement in each mode.
 Track send durations, packet gaps and stalls separately from frame rate.
 
+## Pico W display benchmark
+
+With the Waveshare 1.14 running `apps-picow-coop-selftest`, send one USB
+character at a time from the launcher. Use `i` for ISO or `f` for top-down.
+Uppercase `I` and `F` reveal the whole mine. Wait for the `BENCH` line
+before sending another command. Use `[` to disable overlap and `]` to
+restore it. Normal builds omit these commands and the test scene buffer.
+
+Each run moves the camera over the same seeded mine for 36 frames. Compute
+FPS as `frames * 1000000 / elapsedUs`. Timing includes the UI delay and the
+last SPI transfer. Draw time includes any waits for rows. This measures
+display throughput without network traffic or simulation work. Check that
+`checked` grows and `damaged` stays zero.
+
 ## Two-board hardware self-test
 
-The `apps-coop-selftest` preset is for two Pico 2 W boards with EP-0172
-displays. It adds USB controls for the ISO app, including PIN transfer,
-simulated stick input and temporary packet suppression. These controls
-are absent from the normal firmware. Use the same binary on both boards.
+Use `apps-coop-selftest` for Pico 2 W with EP-0172 and
+`apps-picow-coop-selftest` for Pico W with Waveshare 1.14. Both presets
+add USB commands for PIN transfer, simulated stick input and temporary
+packet suppression. The Waveshare test drives digital presses and releases
+through the game input handler. Normal firmware omits the test commands.
 
 ```sh
 cmake --preset apps-coop-selftest
 cmake --build --preset apps-coop-selftest
+cmake --preset apps-picow-coop-selftest
+cmake --build --preset apps-picow-coop-selftest
 ```
 
-Flash `build/apps-coop-selftest/firmware/apps/pico-apps.uf2` on both
-boards. Start at both launchers, close other serial readers and use the
+Flash each board with the UF2 under its own preset's build directory. Start at both launchers, close other serial readers and use the
 two current USB serial paths. The first is the initial host.
 
 ```sh
 python3 scripts/coop_selftest.py /dev/cu.usbmodem1201 /dev/cu.usbmodem1401 --swap --seconds 6
 ```
 
+The default view is ISO. Pass `--top-down` to run the flat view, or
+`--serial-display` to disable overlapping rendering and DMA in either view.
+The EP-0172 build also checks the RGB LED and core 1 rendering.
+Both boards use the DMA sniffer on every eighth frame to compare the
+CRC of the completed framebuffer with the CRC of the bytes
+transferred to the SPI FIFO. This detects buffer races. Inspect the panel
+separately for electrical corruption, fringing or tearing.
+
 The script uses the built-in Python serial helpers. It opens a new room,
-enters the digit through the keypad, buys a shared upgrade, plants two
-bombs and checks the explosion and shared life count. It drives blue,
+enters the digit through the keypad and waits for both shops to open
+automatically. The guest buys a shared upgrade and finishes shopping first.
+The test checks that the mine waits for the host, then plants two bombs
+and checks the explosion and shared life count. It opens each miner's map
+in turn and verifies that the simulation advances without moving the miner
+under simulated stick input. It then drives blue,
 then red, then both for the specified number of seconds per phase.
 Each board counts turns in which the corresponding miner actually moved.
 The test checks these counts separately from the joystick readings.

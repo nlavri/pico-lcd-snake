@@ -2,13 +2,13 @@
 
 #include <stddef.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum
 {
     DEFAULT_BOMB_FUSE_MS = 1500,
     MINIMUM_BOMB_FUSE_MS = 750,
-    FLAME_DURATION_TICKS = 4,
     FLAME_TICK_MS = 90,
     PLAYER_INVULNERABLE_MS = 900,
     INITIAL_ENEMY_STEP_MS = 400,
@@ -73,20 +73,41 @@ static bool outcrop(int x, int y, unsigned level)
         (unsigned)(y/10)*2246822519u ^ level*3266489917u;
     const int dx = x%12 - 4 - (int)((key >> 12) % 4);
     const int dy = y%10 - 4 - (int)((key >> 20) % 3);
-    return x < 93 && y < 61 && dx*dx + 2*dy*dy <= 2 + (int)(key >> 29);
+    // Keep the outside bank passable where a lake meets the west wall.
+    return x > 1 && x < 93 && y < 61 && dx*dx + 2*dy*dy <= 2 + (int)(key >> 29);
 }
 
-// Keep the final partial sector free for the exit fallback.
-int mini_bombers_bank_distance(int row, unsigned level)
+// Interpolate alternating bends. The maximum step is one row per column.
+// Rendering uses this same centreline to keep the valley floor level.
+int mini_bombers_valley(int sector, unsigned level)
 {
-    int closest = MINI_BOMBERS_ROWS;
-    for (int sector = 0; sector < MINI_BOMBERS_ROWS/20; sector++)
-    {
-        const int channel = sector*20 + 6 + (int)(((level-1u)*7u + sector*3u) % 10u);
-        const int distance = row > channel ? row-channel : channel-row;
-        if (distance < closest) closest = distance;
-    }
-    return closest;
+    return 10 + sector*20 + (int)((level+sector*7u)%3u);
+}
+
+int mini_bombers_river_row(int x, int sector, unsigned level)
+{
+    const unsigned seed = level*3266489917u ^ sector*2246822519u;
+    const unsigned t = (unsigned)(x+1) + (seed>>27);
+    const int run = 9 + (int)((seed>>16)%6);
+    const unsigned leg = t/run;
+    const int u = t%run;
+    const int a = 1 + (int)(((leg*2654435761u)^seed)%3);
+    const int b = 1 + (int)((((leg+1)*2654435761u)^seed)%3);
+    const int shift = (a*(run-u) - b*u + 3*run + run/2)/run-3;
+    return mini_bombers_valley(sector,level) + (leg&1 ? -shift : shift);
+}
+
+static bool track(int tile)
+{
+    return tile == MINI_BOMBERS_TARMAC || tile == MINI_BOMBERS_BRIDGE;
+}
+
+static bool beside_water(const MiniBombersGame *g, int x, int y)
+{
+    return mini_bombers_deep_water(g->tiles[y-1][x]) ||
+        mini_bombers_deep_water(g->tiles[y+1][x]) ||
+        mini_bombers_deep_water(g->tiles[y][x-1]) ||
+        mini_bombers_deep_water(g->tiles[y][x+1]);
 }
 
 // A single haul track curves in runs. Keep the approaches to bridges
@@ -97,9 +118,8 @@ static void carve_track(MiniBombersGame *game)
     int direction = 1, remaining = 0;
     for (int y = 1; y < MINI_BOMBERS_ROWS-1; y++)
     {
-        const int bank = mini_bombers_bank_distance(y,game->level);
-        game->tiles[y][x] = bank ? MINI_BOMBERS_TARMAC : MINI_BOMBERS_BRIDGE;
-        if (bank <= 1 || y == MINI_BOMBERS_ROWS-2) continue;
+        game->tiles[y][x] = MINI_BOMBERS_TARMAC;
+        if (abs(y-mini_bombers_valley(y/20,game->level)) <= 4 || y == MINI_BOMBERS_ROWS-2) continue;
         if (!remaining)
         {
             remaining = 4 + (int)(random_value(game) % 7u);
@@ -122,21 +142,41 @@ static void carve_track(MiniBombersGame *game)
     }
 }
 
+// Cluster loose soil into seams with open pockets between them. The
+// previous row is read before its replacement so the result has no scan bias.
+static void join_soil(MiniBombersGame *g)
+{
+    for (int y=2; y<MINI_BOMBERS_ROWS-2; y++)
+        for (int x=2; x<MINI_BOMBERS_COLUMNS-2; x++)
+        {
+            if (spawn_clearance(x,y) || g->tiles[y][x]==MINI_BOMBERS_ROCK) continue;
+            int dirt=0;
+            for (int j=y-1; j<=y+1; j++)
+                for (int i=x-1; i<=x+1; i++)
+                    dirt += g->tiles[j][i]==MINI_BOMBERS_DIRT;
+            if (dirt>=6 || (dirt==5 && g->tiles[y][x]==MINI_BOMBERS_DIRT))
+                set_revealed(g,x,y);
+        }
+    for (int y=2; y<MINI_BOMBERS_ROWS-2; y++)
+        for (int x=2; x<MINI_BOMBERS_COLUMNS-2; x++)
+            if (g->tiles[y][x]!=MINI_BOMBERS_ROCK)
+                g->tiles[y][x]=mini_bombers_game_is_revealed(g,x,y) ?
+                    MINI_BOMBERS_DIRT : MINI_BOMBERS_FLOOR;
+    memset(g->revealed,0,sizeof(g->revealed));
+}
+
 static void generate_map(MiniBombersGame *game)
 {
-    const unsigned dirt_chance = 70u +
+    const unsigned dirt_chance = 65u +
         (game->level > 6 ? 6u : game->level);
     for (int y = 0; y < MINI_BOMBERS_ROWS; y++)
     {
-        const int bank = mini_bombers_bank_distance(y, game->level);
         for (int x = 0; x < MINI_BOMBERS_COLUMNS; x++)
         {
             if (x == 0 || y == 0 || x == MINI_BOMBERS_COLUMNS - 1 ||
                 y == MINI_BOMBERS_ROWS - 1)
                 game->tiles[y][x] = MINI_BOMBERS_ROCK;
-            else if (bank == 0)
-                game->tiles[y][x] = MINI_BOMBERS_STREAM;
-            else if (spawn_clearance(x, y) || bank == 1)
+            else if (spawn_clearance(x, y))
                 game->tiles[y][x] = MINI_BOMBERS_FLOOR;
             else if (outcrop(x, y, game->level))
                 game->tiles[y][x] = MINI_BOMBERS_ROCK;
@@ -145,6 +185,7 @@ static void generate_map(MiniBombersGame *game)
                     ? MINI_BOMBERS_DIRT : MINI_BOMBERS_FLOOR;
         }
     }
+    join_soil(game);
     carve_track(game);
 }
 
@@ -152,7 +193,7 @@ static bool can_hide_item(const MiniBombersGame *game, int x, int y)
 {
     return (game->tiles[y][x] == MINI_BOMBERS_DIRT ||
             game->tiles[y][x] == MINI_BOMBERS_FLOOR) &&
-        mini_bombers_bank_distance(y, game->level) > 1 &&
+        !beside_water(game,x,y) &&
         !spawn_clearance(x, y);
 }
 
@@ -198,8 +239,24 @@ static void place_exit(MiniBombersGame *game)
     game->tiles[game->exit_y][game->exit_x] = MINI_BOMBERS_HIDDEN_EXIT;
 }
 
-static void clear_enemy_spawn(MiniBombersGame *game, int x, int y)
+// Keep spawns on dry, reachable ground without cutting through cliffs.
+static void place_enemy(MiniBombersGame *game, int region, int slot)
 {
+    const int left = 5 + 19*(region%5), top = 5 + 31*(region/5);
+    const int sx = random_value(game)%11, sy = random_value(game)%23;
+    int x = 0, y = 0;
+    for (int n=0; n<11*23; n++)
+    {
+        x = left + (sx + n%11)%11;
+        y = top + (sy + n/11)%23;
+        if (region == 0 && y < 15) y += 10;
+        const int tile = game->tiles[y][x];
+        if (!beside_water(game,x,y) && (tile == MINI_BOMBERS_DIRT ||
+            tile == MINI_BOMBERS_FLOOR || tile == MINI_BOMBERS_TREASURE)) break;
+    }
+    game->enemies[slot] = (MiniBombersEnemy){
+        .x = (int8_t)x, .y = (int8_t)y, .alive = true, .kind = slot % MINI_ENEMY_KINDS,
+    };
     static const int8_t offsets[][2] = {
         {0, 0}, {0, -1}, {0, 1}, {-1, 0}, {1, 0},
     };
@@ -210,10 +267,8 @@ static void clear_enemy_spawn(MiniBombersGame *game, int x, int y)
         if (cell_x > 0 && cell_y > 0 &&
             cell_x < MINI_BOMBERS_COLUMNS - 1 &&
             cell_y < MINI_BOMBERS_ROWS - 1 &&
-            game->tiles[cell_y][cell_x] != MINI_BOMBERS_HIDDEN_EXIT &&
-            game->tiles[cell_y][cell_x] != MINI_BOMBERS_TARMAC &&
-            game->tiles[cell_y][cell_x] != MINI_BOMBERS_STREAM &&
-            game->tiles[cell_y][cell_x] != MINI_BOMBERS_BRIDGE)
+            (game->tiles[cell_y][cell_x] == MINI_BOMBERS_DIRT ||
+             game->tiles[cell_y][cell_x] == MINI_BOMBERS_TREASURE))
         {
             if (game->tiles[cell_y][cell_x] == MINI_BOMBERS_TREASURE &&
                 game->treasures_remaining > 0)
@@ -223,54 +278,172 @@ static void clear_enemy_spawn(MiniBombersGame *game, int x, int y)
     }
 }
 
-// Widen existing stream beds only where both banks are clear. A spring
-// needs an existing cliff immediately behind the pool. Never carve roads.
+// A dry apron surrounds the sealed room. Keep the ledge to the left
+// of the waterfall clear so the crack is reachable from the riverbank.
+static void alcove(MiniBombersGame *g, int x, int y)
+{
+    const int roof=MINI_BOMBERS_CAVE_DEPTH+1, side=MINI_BOMBERS_CAVE_HALF_WIDTH+1;
+    for (int j=-roof-1; j<=0; j++)
+        for (int i=-side-1; i<=side+1; i++)
+        {
+            const bool apron=abs(i)>side || j < -roof || (j==0 && i < -1);
+            const bool shell=abs(i)==side || j==-roof || j==0;
+            g->tiles[y+j][x+i]=apron ? MINI_BOMBERS_FLOOR :
+                shell ? MINI_BOMBERS_ROCK : MINI_BOMBERS_SEALED;
+        }
+    g->tiles[y][x-1]=MINI_BOMBERS_CRACK;
+    g->tiles[y+1][x]=MINI_BOMBERS_FALL_POOL;
+}
+
+static void open_alcove(MiniBombersGame *g, int x, int y)
+{
+    g->tiles[y][x]=MINI_BOMBERS_FLOOR;
+    // Keep an open aisle from the seam to the chest. Colonies grow along
+    // the walls, leaving space for two miners to pass each other.
+    const int side=MINI_BOMBERS_CAVE_HALF_WIDTH+1;
+    for (int j=0; j<=MINI_BOMBERS_CAVE_DEPTH+1; j++)
+        for (int i=-side; i<=side; i++)
+        {
+            const int col=x+1+i, row=y-j;
+            if (!inside_map(col,row)) continue;
+            // Reveal the enclosing shell too, even at the far corner.
+            set_revealed(g,col,row);
+            if (g->tiles[row][col]!=MINI_BOMBERS_SEALED) continue;
+            const bool fungus=(abs(i)==MINI_BOMBERS_CAVE_HALF_WIDTH && j!=2) ||
+                (i==1 && j==2);
+            g->tiles[row][col]=(i==0 && j==2) ? MINI_BOMBERS_RELIC :
+                fungus ? MINI_BOMBERS_FUNGUS : MINI_BOMBERS_FLOOR;
+        }
+    reveal_around(g,x,y);
+}
+
 static void add_water(MiniBombersGame *g)
 {
-    for (int y = 2; y < MINI_BOMBERS_ROWS-2; y++)
+    for (int sector=0; sector<3; sector++)
     {
-        const int bank = mini_bombers_bank_distance(y,g->level);
-        if (bank > 1)
+        const int base = mini_bombers_valley(sector,g->level);
+        int bridge = 0, prev = 0;
+        for (int x=1; x<MINI_BOMBERS_COLUMNS-1; x++)
         {
-            for (int x = 2; x < MINI_BOMBERS_COLUMNS-2; x++)
-                if (g->tiles[y][x] == MINI_BOMBERS_FLOOR && x+y > 5 &&
-                    random_value(g)%43 == 7)
-                    g->tiles[y][x] = MINI_BOMBERS_PUDDLE;
-        }
-        if (bank) continue;
-        for (int start = 3; start < MINI_BOMBERS_COLUMNS-14; start += 29)
-        {
-            int best = 0;
-            const int offset = random_value(g)%12;
-            for (int k = 0; k < 12; k++)
+            const int y = mini_bombers_river_row(x,sector,g->level);
+            const bool deck = track(g->tiles[y][x]);
+            if (deck) bridge = x;
+            g->tiles[y][x] = deck ? MINI_BOMBERS_BRIDGE : MINI_BOMBERS_STREAM;
+            // Fill diagonal gaps on the side away from the bridge.
+            if (prev && prev != y)
             {
-                const int x = start + (offset+k)%12;
+                if (deck) g->tiles[y][x-1] = MINI_BOMBERS_STREAM;
+                else g->tiles[prev][x] = MINI_BOMBERS_STREAM;
+            }
+            prev = y;
+        }
+        // Broad, asymmetric basins with undisturbed bridge approaches.
+        const int start = 10 + random_value(g)%8;
+        for (int x=start; x<89; x+=23+(int)(random_value(g)%8))
+        {
+            if (abs(x-bridge)<9) continue;
+            const int radius = 4 + random_value(g)%3;
+            for (int i=-radius; i<=radius; i++)
+            {
+                const int y = mini_bombers_river_row(x+i,sector,g->level);
+                const int span = 1+(radius*radius-i*i)*2/(radius*radius);
+                const int north = y-span < base-5 ? base-5 : y-span;
+                const int south = y+span > base+5 ? base+5 : y+span;
+                for (int j=north; j<=south; j++)
+                    if (!track(g->tiles[j][x+i])) g->tiles[j][x+i] = MINI_BOMBERS_LAKE;
+            }
+        }
+        // Reserve a level waterfall shelf clear of the track and the spawn.
+        // On the lower rivers the rooms have space for a full rock roof.
+        if (sector)
+        {
+            int x = 16 + random_value(g)%64;
+            for (int n=0; n<64; n++, x=x==79 ? 16 : x+1)
+            {
+                if (abs(x-bridge)<10) continue;
+                int y = base-3;
+                for (int i=-4; i<=4; i++)
+                {
+                    const int lip = mini_bombers_river_row(x+i,sector,g->level)-3;
+                    if (lip < y) y = lip;
+                }
                 bool clear = true;
-                for (int i = x-2; i <= x+2; i++)
-                    if (g->tiles[y][i] != MINI_BOMBERS_STREAM ||
-                        g->tiles[y-1][i] != MINI_BOMBERS_FLOOR ||
-                        g->tiles[y+1][i] != MINI_BOMBERS_FLOOR) clear = false;
+                for (int j=y-MINI_BOMBERS_CAVE_DEPTH-2; j<=base+3; j++)
+                    for (int i=x-MINI_BOMBERS_CAVE_HALF_WIDTH-2; i<=x+MINI_BOMBERS_CAVE_HALF_WIDTH+2; i++)
+                        if (track(g->tiles[j][i])) clear = false;
                 if (!clear) continue;
-                if (!best) best = x;
-                if (g->tiles[y-2][x] == MINI_BOMBERS_ROCK)
+                for (int i=-3; i<=3; i++)
                 {
-                    best = x;
-                    break;
+                    const int end = mini_bombers_river_row(x+i,sector,g->level);
+                    for (int j=y+1+(abs(i)>1); j<=end; j++)
+                        g->tiles[j][x+i] = MINI_BOMBERS_LAKE;
                 }
+                alcove(g,x,y);
+                break;
             }
-            if (!best) continue;
-            for (int i = -2; i <= 2; i++)
-            {
-                g->tiles[y][best+i] = MINI_BOMBERS_LAKE;
-                if (i > -2 && i < 2)
-                {
-                    g->tiles[y-1][best+i] = MINI_BOMBERS_LAKE;
-                    g->tiles[y+1][best+i] = MINI_BOMBERS_LAKE;
-                }
-            }
-            if (g->tiles[y-2][best] == MINI_BOMBERS_ROCK)
-                g->tiles[y-1][best] = MINI_BOMBERS_FALL_POOL;
         }
+    }
+}
+
+// Use the still-empty fog bitset as scratch during generation. Two sweeping
+// passes per iteration cover long corridors without a flood-fill queue.
+static void seal_pockets(MiniBombersGame *g)
+{
+    set_revealed(g,1,1);
+    bool changed;
+    do
+    {
+        changed = false;
+        for (int d=1; d>=-1; d-=2)
+            for (int y=d>0 ? 1 : MINI_BOMBERS_ROWS-2; y>0 && y<MINI_BOMBERS_ROWS-1; y+=d)
+                for (int x=d>0 ? 1 : MINI_BOMBERS_COLUMNS-2; x>0 && x<MINI_BOMBERS_COLUMNS-1; x+=d)
+                {
+                    if (mini_bombers_blocks_miner(g->tiles[y][x]) ||
+                        mini_bombers_game_is_revealed(g,x,y)) continue;
+                    if (mini_bombers_game_is_revealed(g,x-d,y) ||
+                        mini_bombers_game_is_revealed(g,x,y-d))
+                    {
+                        set_revealed(g,x,y);
+                        changed = true;
+                    }
+                }
+    } while (changed);
+    for (int y=1; y<MINI_BOMBERS_ROWS-1; y++)
+        for (int x=1; x<MINI_BOMBERS_COLUMNS-1; x++)
+            if (!mini_bombers_blocks_miner(g->tiles[y][x]) && !mini_bombers_game_is_revealed(g,x,y))
+                g->tiles[y][x] = MINI_BOMBERS_ROCK;
+    memset(g->revealed,0,sizeof(g->revealed));
+}
+
+static void grow_caverns(MiniBombersGame *g)
+{
+    // Soft silt collects on the margins of broad pools, away from the road.
+    for (int y=2; y<MINI_BOMBERS_ROWS-2; y++)
+        for (int x=2; x<MINI_BOMBERS_COLUMNS-2; x++)
+        {
+            if (x+y<=6) continue;
+            const int t = g->tiles[y][x];
+            if (t!=MINI_BOMBERS_FLOOR && t!=MINI_BOMBERS_DIRT) continue;
+            if (beside_water(g,x,y))
+                g->tiles[y][x] = ((x/5+y/3+g->level)%3==0) ? MINI_BOMBERS_MARSH : MINI_BOMBERS_FLOOR;
+            else if (t==MINI_BOMBERS_FLOOR && random_value(g)%43==7)
+                g->tiles[y][x] = MINI_BOMBERS_PUDDLE;
+        }
+    // Beetles inhabit colonies rather than roaming deep water.
+    for (int i=0; i<g->enemies_remaining; i++)
+    {
+        const MiniBombersEnemy *e = &g->enemies[i];
+        if (e->kind != MINI_BEETLE && e->kind != MINI_SLIME) continue;
+        for (int dy=-3; dy<=3; dy++)
+            for (int dx=-5; dx<=5; dx++)
+            {
+                const int x=e->x+dx, y=e->y+dy;
+                if (x<=0 || x>=MINI_BOMBERS_COLUMNS-1 || y<=0 || y>=MINI_BOMBERS_ROWS-1 ||
+                    dx*dx+3*dy*dy > 17+(int)(random_value(g)%11)) continue;
+                const int tile = g->tiles[y][x];
+                if (tile == MINI_BOMBERS_FLOOR || tile == MINI_BOMBERS_DIRT)
+                    g->tiles[y][x] = MINI_BOMBERS_FUNGUS;
+            }
     }
 }
 
@@ -312,6 +485,7 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
     game->miner.player_y = 1;
     game->miner.player_facing = MINI_BOMBERS_DIRECTION_DOWN;
     game->miner.facing_y = 1;
+    game->miner.tnt = 2;
     game->status = MINI_BOMBERS_PLAYING;
     const unsigned speed_increase = (unsigned)(game->level - 1u) * 18u;
     game->enemy_step_ms = speed_increase >=
@@ -319,6 +493,8 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
         ? MINIMUM_ENEMY_STEP_MS
         : (uint16_t)(INITIAL_ENEMY_STEP_MS - speed_increase);
     generate_map(game);
+    add_water(game);
+    seal_pockets(game);
     place_exit(game);
     const unsigned requested_treasure = 28u + (unsigned)game->level * 4u;
     const uint8_t treasure_target = requested_treasure >
@@ -338,26 +514,17 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
         const size_t pick = i + random_value(game) % (MINI_BOMBERS_MAX_ENEMIES-i);
         const int region = regions[pick];
         regions[pick] = regions[i];
-        int x = 5 + 19*(region%5) + (int)(random_value(game)%11);
-        int y = 5 + 31*(region/5) + (int)(random_value(game)%23);
-        if (region == 0 && y < 15) y += 10;
-        if (x == game->exit_x && y == game->exit_y) x++;
-        clear_enemy_spawn(game, x, y);
-        game->enemies[i] = (MiniBombersEnemy){
-            .x = (int8_t)x, .y = (int8_t)y, .alive = true,
-            .kind = i % MINI_ENEMY_KINDS,
-        };
+        place_enemy(game,region,i);
     }
     game->enemies_remaining = enemy_count;
     place_treasures(game, treasure_target);
-    add_water(game);
+    grow_caverns(game);
     // Use existing dry clearings. A dug tile must never sprout a fire.
     for (int y = 2; y < MINI_BOMBERS_ROWS-2; y++)
     {
-        if (mini_bombers_bank_distance(y,game->level) <= 1) continue;
         for (int x = 2; x < MINI_BOMBERS_COLUMNS-2; x++)
         {
-            if (game->tiles[y][x] != MINI_BOMBERS_FLOOR) continue;
+            if (game->tiles[y][x] != MINI_BOMBERS_FLOOR || beside_water(game,x,y)) continue;
             if ((x == 3 && y == 2) ||
                 (x+y > 7 && random_value(game)%65 == 1 &&
                  game->tiles[y-1][x] != MINI_BOMBERS_CAMPFIRE &&
@@ -435,18 +602,26 @@ bool mini_bombers_game_move(
     const int x = game->miner.player_x + dx;
     const int y = game->miner.player_y + dy;
     if ((dx == 0 && dy == 0) || !inside_map(x, y) ||
-        game->tiles[y][x] == MINI_BOMBERS_ROCK)
+        mini_bombers_blocks_miner(game->tiles[y][x]))
         return false;
 
     const MiniBombersTile tile = (MiniBombersTile)game->tiles[y][x];
-    if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT)
+    if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT || tile == MINI_BOMBERS_CRACK)
     {
         // Two axis crossings during one diagonal step share a single swing.
         if (game->miner.dig_ms <= 45) game->miner.dig_ms = 165;
     }
     else if (game->miner.dig_ms < 150)
         game->miner.dig_ms = 0;
-    if (tile == MINI_BOMBERS_DIRT)
+    if (tile == MINI_BOMBERS_CRACK)
+        open_alcove(game,x,y);
+    else if (tile == MINI_BOMBERS_RELIC)
+    {
+        game->tiles[y][x] = MINI_BOMBERS_FLOOR;
+        game->cash += 300;
+        game->miner.tnt++;
+    }
+    else if (tile == MINI_BOMBERS_DIRT)
     {
         game->tiles[y][x] = MINI_BOMBERS_FLOOR;
         game->cash += 1;
@@ -489,7 +664,7 @@ static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview
         {
             const int x = g->miner.player_x + (vertical ? i*edge : sign);
             const int y = g->miner.player_y + (vertical ? sign : i*edge);
-            if (!inside_map(x,y) || g->tiles[y][x] == MINI_BOMBERS_ROCK)
+            if (!inside_map(x,y) || mini_bombers_blocks_miner(g->tiles[y][x]))
                 return false;
         }
     }
@@ -508,7 +683,8 @@ static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview
                 mini_bombers_game_has_flame(g,x,y)) return false;
             const MiniBombersTile tile = g->tiles[y][x];
             if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT ||
-                tile == MINI_BOMBERS_OPEN_EXIT || tile == MINI_BOMBERS_TREASURE) return false;
+                tile == MINI_BOMBERS_OPEN_EXIT || tile == MINI_BOMBERS_TREASURE ||
+                tile == MINI_BOMBERS_CRACK || tile == MINI_BOMBERS_RELIC) return false;
             for (int i=0; i<MINI_BOMBERS_MAX_ENEMIES; i++)
                 if (g->enemies[i].alive && g->enemies[i].x == x && g->enemies[i].y == y)
                     return false;
@@ -553,7 +729,9 @@ static bool walk(MiniBombersGame *g, int sx, int sy,
     {
         const int dt = elapsed_ms > 12 ? 12 : (int)elapsed_ms;
         elapsed_ms -= dt;
-        const int dx = vx*dt + g->miner.remainder_x, dy = vy*dt + g->miner.remainder_y;
+        const bool mud = g->tiles[(int)g->miner.player_y][(int)g->miner.player_x] == MINI_BOMBERS_MARSH;
+        const int dx = (mud ? vx*3/5 : vx)*dt + g->miner.remainder_x;
+        const int dy = (mud ? vy*3/5 : vy)*dt + g->miner.remainder_y;
         g->miner.remainder_x = dx % 1000;
         g->miner.remainder_y = dy % 1000;
         changed |= walk_axis(g, false, dx/1000, preview);
@@ -583,7 +761,7 @@ void mini_bombers_preview_walk(MiniBombersGame *g, int sx, int sy, bool iso, uin
     walk(g,sx,sy,iso,elapsed_ms,true);
 }
 
-bool mini_bombers_game_place_bomb(MiniBombersGame *game)
+bool mini_bombers_can_plant(const MiniBombersGame *game)
 {
     if (game->status != MINI_BOMBERS_PLAYING) return false;
     uint8_t active_bombs = 0;
@@ -597,13 +775,19 @@ bool mini_bombers_game_place_bomb(MiniBombersGame *game)
                 return false;
         }
     }
-    if (active_bombs >= game->bomb_capacity) return false;
+    return active_bombs < game->bomb_capacity;
+}
+
+static bool place_charge(MiniBombersGame *game, unsigned aim)
+{
+    if (!mini_bombers_can_plant(game)) return false;
     for (size_t i = 0; i < MINI_BOMBERS_MAX_BOMBS; i++)
     {
         if (!game->bombs[i].active)
         {
             game->bombs[i] = (MiniBombersBomb){
-                .fuse_ms = game->bomb_fuse_ms,
+                .fuse_ms = aim ? DEFAULT_BOMB_FUSE_MS : game->bomb_fuse_ms,
+                .aim = aim,
                 .x = game->miner.player_x,
                 .y = game->miner.player_y,
                 .active = true,
@@ -612,6 +796,57 @@ bool mini_bombers_game_place_bomb(MiniBombersGame *game)
         }
     }
     return false;
+}
+
+bool mini_bombers_game_place_bomb(MiniBombersGame *game)
+{
+    return place_charge(game,0);
+}
+
+static bool tunnel_cell(const MiniBombersGame *g, int x, int y)
+{
+    if (x<=0 || x>=MINI_BOMBERS_COLUMNS-1 || y<=0 || y>=MINI_BOMBERS_ROWS-1)
+        return false;
+    const int t=g->tiles[y][x];
+    return t!=MINI_BOMBERS_SEALED && !mini_bombers_deep_water(t) &&
+        !(t==MINI_BOMBERS_ROCK && g->tiles[y+1][x]==MINI_BOMBERS_FALL_POOL);
+}
+
+// One trace for the targeting overlay, placement validation and detonation.
+// Cut one shoulder of a diagonal through solid stone so the miner can follow.
+unsigned mini_bombers_tnt_path(const MiniBombersGame *g, int x, int y,
+    unsigned aim, BlastCell cells[MINI_BOMBERS_TNT_CELLS])
+{
+    static const BlastCell step[]={{0,0},{0,-1},{1,-1},{1,0},{1,1},
+        {0,1},{-1,1},{-1,0},{-1,-1}};
+    if (!aim || aim>8) return 0;
+    const int dx=step[aim].x, dy=step[aim].y;
+    const int range=MINI_BOMBERS_TNT_RANGE-(dx && dy);
+    unsigned count=0;
+    for (int i=0; i<range; i++)
+    {
+        if (!tunnel_cell(g,x+dx,y+dy)) break;
+        if (dx && dy && mini_bombers_blocks_miner(g->tiles[y][x+dx]) &&
+            mini_bombers_blocks_miner(g->tiles[y+dy][x]))
+        {
+            if (tunnel_cell(g,x+dx,y)) cells[count++]=(BlastCell){x+dx,y};
+            else if (tunnel_cell(g,x,y+dy)) cells[count++]=(BlastCell){x,y+dy};
+            else break;
+        }
+        x+=dx;
+        y+=dy;
+        cells[count++]=(BlastCell){x,y};
+    }
+    return count;
+}
+
+bool mini_bombers_place_tnt(MiniBombersGame *game, unsigned aim)
+{
+    BlastCell path[MINI_BOMBERS_TNT_CELLS];
+    if (!game->miner.tnt || !mini_bombers_tnt_path(game,game->miner.player_x,
+        game->miner.player_y,aim,path) || !place_charge(game,aim)) return false;
+    game->miner.tnt--;
+    return true;
 }
 
 int mini_bombers_step_left(const MiniBombersGame *g)
@@ -652,14 +887,14 @@ static void ignite_cell(MiniBombersGame *game, int x, int y)
         if (game->flames[i].ticks > 0 &&
             game->flames[i].cell == y*MINI_BOMBERS_COLUMNS+x)
         {
-            game->flames[i].ticks = FLAME_DURATION_TICKS;
+            game->flames[i].ticks = MINI_BOMBERS_FLAME_TICKS;
             goto flame_recorded;
         }
     }
     if (game->flame_count < MINI_BOMBERS_MAX_FLAMES)
     {
         game->flames[game->flame_count++] = (MiniBombersFlame){
-            .cell = y*MINI_BOMBERS_COLUMNS+x, .ticks = FLAME_DURATION_TICKS,
+            .cell = y*MINI_BOMBERS_COLUMNS+x, .ticks = MINI_BOMBERS_FLAME_TICKS,
         };
     }
 flame_recorded:
@@ -673,8 +908,12 @@ flame_recorded:
     }
 }
 
-// Traverse the grid from centre to centre, comparing the next boundary
-// crossings with integer arithmetic. Solid corners stop diagonal travel.
+static bool blast_wall(int tile)
+{
+    return tile == MINI_BOMBERS_ROCK || tile == MINI_BOMBERS_SEALED;
+}
+
+// Traverse from centre to centre. Solid corners stop diagonal travel.
 static bool blast_reaches(const MiniBombersGame *g, int x, int y, int dx, int dy)
 {
     const int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
@@ -684,18 +923,39 @@ static bool blast_reaches(const MiniBombersGame *g, int x, int y, int dx, int dy
     while (ix < nx || iy < ny)
     {
         const int cmp = (2*ix+1)*ny - (2*iy+1)*nx;
-        if (cmp == 0 && (g->tiles[y][x+sx] == MINI_BOMBERS_ROCK ||
-                         g->tiles[y+sy][x] == MINI_BOMBERS_ROCK))
+        if (cmp == 0 && (blast_wall(g->tiles[y][x+sx]) ||
+                         blast_wall(g->tiles[y+sy][x])))
             return false;
         if (cmp <= 0) { x += sx; ix++; }
         if (cmp >= 0) { y += sy; iy++; }
         const MiniBombersTile tile = g->tiles[y][x];
-        if (tile == MINI_BOMBERS_ROCK) return false;
+        if (blast_wall(tile)) return false;
         if (ix == nx && iy == ny) return true;
         if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_TREASURE ||
-            tile == MINI_BOMBERS_HIDDEN_EXIT) return false;
+            tile == MINI_BOMBERS_HIDDEN_EXIT || tile == MINI_BOMBERS_CRACK) return false;
     }
     return false;
+}
+
+static void blast_cell(MiniBombersGame *game, int x, int y)
+{
+    const MiniBombersTile tile = (MiniBombersTile)game->tiles[y][x];
+    if (tile == MINI_BOMBERS_ROCK) game->tiles[y][x] = MINI_BOMBERS_FLOOR;
+    else if (tile == MINI_BOMBERS_CRACK) open_alcove(game,x,y);
+    else if (tile == MINI_BOMBERS_DIRT)
+    {
+        game->tiles[y][x] = MINI_BOMBERS_FLOOR;
+        game->cash += 2;
+    }
+    else if (tile == MINI_BOMBERS_TREASURE)
+    {
+        game->tiles[y][x] = MINI_BOMBERS_FLOOR;
+        if (game->treasures_remaining > 0)
+            game->treasures_remaining--;
+    }
+    else if (tile == MINI_BOMBERS_HIDDEN_EXIT)
+        game->tiles[y][x] = MINI_BOMBERS_OPEN_EXIT;
+    ignite_cell(game, x, y);
 }
 
 static void explode_bomb(MiniBombersGame *game, size_t bomb_index)
@@ -706,6 +966,14 @@ static void explode_bomb(MiniBombersGame *game, size_t bomb_index)
     const int origin_y = bomb->y;
     bomb->active = false;
     ignite_cell(game, origin_x, origin_y);
+
+    if (bomb->aim)
+    {
+        BlastCell path[MINI_BOMBERS_TNT_CELLS];
+        const unsigned n=mini_bombers_tnt_path(game,origin_x,origin_y,bomb->aim,path);
+        for (unsigned i=0; i<n; i++) blast_cell(game,path[i].x,path[i].y);
+        return;
+    }
 
     // Snapshot visibility before destroying cover or triggering other bombs.
     const int r = game->blast_radius;
@@ -725,21 +993,7 @@ static void explode_bomb(MiniBombersGame *game, size_t bomb_index)
         {
             if (!(visible[dy+r] & (1u << (dx+r)))) continue;
             const int x = origin_x + dx, y = origin_y + dy;
-            const MiniBombersTile tile = (MiniBombersTile)game->tiles[y][x];
-            if (tile == MINI_BOMBERS_DIRT)
-            {
-                game->tiles[y][x] = MINI_BOMBERS_FLOOR;
-                game->cash += 2;
-            }
-            else if (tile == MINI_BOMBERS_TREASURE)
-            {
-                game->tiles[y][x] = MINI_BOMBERS_FLOOR;
-                if (game->treasures_remaining > 0)
-                    game->treasures_remaining--;
-            }
-            else if (tile == MINI_BOMBERS_HIDDEN_EXIT)
-                game->tiles[y][x] = MINI_BOMBERS_OPEN_EXIT;
-            ignite_cell(game, x, y);
+            blast_cell(game,x,y);
         }
     }
 }
@@ -754,24 +1008,28 @@ static bool enemy_can_enter(const MiniBombersGame *game, int x, int y, int kind)
             game->enemies[i].y == y) return false;
     if (kind == MINI_BAT && (tile == MINI_BOMBERS_DIRT ||
         tile == MINI_BOMBERS_HIDDEN_EXIT)) return true;
+    if (mini_bombers_deep_water(tile)) return kind == MINI_BAT || kind == MINI_SLIME;
     return tile == MINI_BOMBERS_FLOOR || tile == MINI_BOMBERS_CAMPFIRE ||
-        tile == MINI_BOMBERS_PUDDLE || tile == MINI_BOMBERS_LAKE ||
-        tile == MINI_BOMBERS_FALL_POOL ||
-        tile == MINI_BOMBERS_TARMAC ||
-        tile == MINI_BOMBERS_STREAM || tile == MINI_BOMBERS_BRIDGE ||
+        tile == MINI_BOMBERS_FUNGUS || tile == MINI_BOMBERS_MARSH ||
+        tile == MINI_BOMBERS_PUDDLE || tile == MINI_BOMBERS_TARMAC || tile == MINI_BOMBERS_BRIDGE ||
         tile == MINI_BOMBERS_TREASURE || tile == MINI_BOMBERS_OPEN_EXIT;
 }
 
-bool mini_bombers_game_has_flame(
+uint8_t mini_bombers_flame_ticks(
     const MiniBombersGame *game, int x, int y)
 {
     for (size_t i = 0; i < game->flame_count; i++)
     {
         if (game->flames[i].ticks > 0 &&
             game->flames[i].cell == y*MINI_BOMBERS_COLUMNS+x)
-            return true;
+            return game->flames[i].ticks;
     }
-    return false;
+    return 0;
+}
+
+bool mini_bombers_game_has_flame(const MiniBombersGame *game, int x, int y)
+{
+    return mini_bombers_flame_ticks(game,x,y) != 0;
 }
 
 static int player_distance(const MiniBombersGame *g, int x, int y)
@@ -817,8 +1075,10 @@ static void move_enemies(MiniBombersGame *game)
             if (enemy->kind == MINI_SPIDER && distance <= 6 &&
                 (distance <= 2 || (roll & 3u)))
                 score = -player_distance(game,x,y);
-            else if (enemy->kind == MINI_SLIME && (game->tiles[y][x] == MINI_BOMBERS_STREAM ||
-                game->tiles[y][x] == MINI_BOMBERS_LAKE || game->tiles[y][x] == MINI_BOMBERS_FALL_POOL))
+            else if (enemy->kind == MINI_BEETLE)
+                score = distance<=3 ? -player_distance(game,x,y) :
+                    game->tiles[y][x] == MINI_BOMBERS_FUNGUS ? 3 : 0;
+            else if (enemy->kind == MINI_SLIME && mini_bombers_deep_water(game->tiles[y][x]))
                 score = 2;
             else if (enemy->kind == MINI_BAT && dx == enemy->dx && dy == enemy->dy && (roll & 4u))
                 score = 1;

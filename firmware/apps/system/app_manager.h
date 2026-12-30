@@ -52,7 +52,7 @@ bool app_manager_init(
 
 void app_manager_handle_event(AppManager *manager, const InputEvent *event);
 void app_manager_update(AppManager *manager, uint32_t elapsed_ms);
-bool app_manager_render(AppManager *manager);
+bool app_manager_render(AppManager *manager, uint32_t *led_rgb, WaitForRows wait_rows);
 const Application *app_manager_active_application(const AppManager *manager);
 
 #endif

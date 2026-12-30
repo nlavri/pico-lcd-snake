@@ -100,5 +100,13 @@ uint16_t display_font_height(DisplayFont font);
 void display_present(DisplaySurface *surface);
 bool display_present_async(DisplaySurface *surface);
 bool display_present_complete(void);
+#if APP_COOP_SELFTEST
+void display_test_stats(unsigned *checked, unsigned *errors);
+#endif
+#if APP_DISPLAY_ROW_FENCE
+// The active DMA reads in row order. Only rows below this exclusive
+// count are safe to overwrite until display_present_complete() succeeds.
+unsigned display_released_rows(void);
+#endif
 
 #endif

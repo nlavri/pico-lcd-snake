@@ -4,6 +4,7 @@
 
 #include "common/logger.h"
 #include "hardware/dma.h"
+#include "hardware/sync.h"
 #include "hardware/structs/spi.h"
 #include "pico/stdlib.h"
 
@@ -13,6 +14,26 @@ static bool transfer_active;
 static uint32_t completed_transfer_count;
 static uint32_t transfer_length;
 static uint32_t transfer_started_us;
+
+uint32_t platform_spi_dma_bytes_sent(void)
+{
+    if (!transfer_active) return transfer_length;
+    const uint32_t remaining = dma_channel_hw_addr(dma_channel)->transfer_count;
+    __dmb();
+    return transfer_length-remaining;
+}
+
+#if APP_COOP_SELFTEST && APP_DISPLAY_ROW_FENCE
+static unsigned checked_frames, damaged_frames;
+static uint32_t expected_crc;
+static bool checking;
+
+void display_test_stats(unsigned *checked, unsigned *errors)
+{
+    *checked = checked_frames;
+    *errors = damaged_frames;
+}
+#endif
 
 static bool ensure_dma_channel(void)
 {
@@ -55,6 +76,27 @@ bool platform_spi_dma_start(
     channel_config_set_write_increment(&config, false);
     channel_config_set_dreq(&config, spi_get_dreq(spi, true));
 
+#if APP_DISPLAY_ROW_FENCE
+    channel_config_set_high_priority(&config,true);
+#if APP_COOP_SELFTEST
+    // Compare every eighth SPI payload with the source before its first row
+    // can be reused. No second framebuffer or CPU-side CRC pass is needed.
+    checking = completed_transfer_count%8 == 0;
+    if (checking)
+    {
+        static volatile uint8_t sink;
+        channel_config_set_sniff_enable(&config,true);
+        dma_channel_config copy = config;
+        channel_config_set_dreq(&copy,DREQ_FORCE);
+        dma_sniffer_enable(dma_channel,DMA_SNIFF_CTRL_CALC_VALUE_CRC32,false);
+        dma_sniffer_set_data_accumulator(0);
+        dma_channel_configure(dma_channel,&copy,&sink,data,length,true);
+        dma_channel_wait_for_finish_blocking(dma_channel);
+        expected_crc = dma_sniffer_get_data_accumulator();
+        dma_sniffer_set_data_accumulator(0);
+    }
+#endif
+#endif
     transfer_length = (uint32_t)length;
     transfer_started_us = time_us_32();
     transfer_active = true;
@@ -88,6 +130,14 @@ bool platform_spi_dma_is_complete(spi_inst_t *spi)
         return false;
     }
 
+#if APP_COOP_SELFTEST && APP_DISPLAY_ROW_FENCE
+    if (checking)
+    {
+        checked_frames++;
+        if (expected_crc != dma_sniffer_get_data_accumulator()) damaged_frames++;
+        dma_sniffer_disable();
+    }
+#endif
     transfer_active = false;
     completed_transfer_count++;
     // Several startup redraws can happen before USB CDC reconnects after a
