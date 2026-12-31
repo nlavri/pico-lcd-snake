@@ -2,7 +2,7 @@
 #include <string.h>
 #include "platform/network.h"
 #include "platform/mine_save.h"
-#include "mini_bombers_game.h"
+#include "pico_bombers_game.h"
 
 enum { ARENA_HISTORY = 16, ARENA_TICK = 33 };
 typedef struct {
@@ -31,7 +31,7 @@ typedef struct {
         uint8_t status, command[26];
     } link;
     MineSave resume;
-    MiniPickupLog pickups; // Only the local miner, outside the shared game.
+    PicoBombersPickupLog pickups; // Only the local miner, outside the shared game.
     union {
         ArenaInput history[ARENA_HISTORY][2];
         ArenaPreview preview;
@@ -52,13 +52,13 @@ typedef struct {
     bool host, playing, busy, advance_requested;
 } Arena;
 
-static inline void mini_restore_shop(MiniBombersGame *g, const MineSave *save)
+static inline void pb_restore_shop(PicoBombersGame *g, const MineSave *save)
 {
-    _Static_assert(sizeof(MiniKit)==sizeof(save->kits[0]),"checkpoint inventory size");
-    memcpy(&g->miner.kit,save->kits[0],sizeof(MiniKit));
-    memcpy(&g->partner.kit,save->kits[1],sizeof(MiniKit));
-    mini_refill(&g->miner);
-    if (g->coop) mini_refill(&g->partner);
+    _Static_assert(sizeof(PicoBombersKit)==sizeof(save->kits[0]),"checkpoint inventory size");
+    memcpy(&g->miner.kit,save->kits[0],sizeof(PicoBombersKit));
+    memcpy(&g->partner.kit,save->kits[1],sizeof(PicoBombersKit));
+    pb_refill(&g->miner);
+    if (g->coop) pb_refill(&g->partner);
     g->cash=save->cash;
     g->lives=save->lives;
     g->blast_radius=save->radius;
@@ -68,13 +68,13 @@ static inline void mini_restore_shop(MiniBombersGame *g, const MineSave *save)
 
 unsigned arena_progress(const Arena *a);
 uint32_t arena_pending(const Arena *a);
-void arena_preview(const Arena *a, MiniBombersGame *snapshot);
+void arena_preview(const Arena *a, PicoBombersGame *snapshot);
 #if APP_COOP_SELFTEST
 void arena_test_report(void);
 #endif
 void arena_init(Arena *a, bool host);
-void arena_buy(Arena *a, MiniBombersGame *game, uint8_t item);
-void arena_action(Arena *a, MiniBombersGame *game);
+void arena_buy(Arena *a, PicoBombersGame *game, uint8_t item);
+void arena_action(Arena *a, PicoBombersGame *game);
 bool arena_tnt(Arena *a, unsigned aim);
-void arena_update(Arena *a, MiniBombersGame *game, const NetworkServiceApi *net,
+void arena_update(Arena *a, PicoBombersGame *game, const NetworkServiceApi *net,
     bool iso, int sx, int sy, uint32_t elapsed);

@@ -9,14 +9,14 @@ static const char *const gear_help[]={
     "Arms in 1s near foes","Four bursts after 1.5s","Breaks rock in 1.5s",
     "Absorbs one hit","Faster in mud","Wider exploration","Two extra TNT"
 };
-_Static_assert(sizeof(gear_names)/sizeof(*gear_names)==MINI_BOMBERS_EQUIPMENT_COUNT,"shop rows");
+_Static_assert(sizeof(gear_names)/sizeof(*gear_names)==PICO_BOMBERS_EQUIPMENT_COUNT,"shop rows");
 
 static unsigned first_item(unsigned cursor)
 {
-    return cursor/3*3>MINI_BOMBERS_EQUIPMENT_COUNT-3 ? MINI_BOMBERS_EQUIPMENT_COUNT-3 : cursor/3*3;
+    return cursor/3*3>PICO_BOMBERS_EQUIPMENT_COUNT-3 ? PICO_BOMBERS_EQUIPMENT_COUNT-3 : cursor/3*3;
 }
 
-static AppResult shop_input(MiniBombersAppState *s,const InputEvent *e)
+static AppResult shop_input(PicoBombersAppState *s,const InputEvent *e)
 {
     Arena *a=&s->arena;
     if (e->action!=INPUT_PRESSED || (s->multiplayer && a->done)) return APP_RESULT_CONTINUE;
@@ -28,7 +28,7 @@ static AppResult shop_input(MiniBombersAppState *s,const InputEvent *e)
         else s->shop_visible=false;
         return APP_RESULT_REDRAW;
     }
-    const int n=MINI_BOMBERS_EQUIPMENT_COUNT;
+    const int n=PICO_BOMBERS_EQUIPMENT_COUNT;
     int delta=e->button==INPUT_UP ? -1 : e->button==INPUT_DOWN ? 1 :
         e->button==INPUT_LEFT ? -3 : e->button==INPUT_RIGHT ? 3 : 0;
     if (tap && big && e->y>=240 && e->y<284) delta=e->x<w/2 ? -3 : 3;
@@ -47,7 +47,7 @@ static AppResult shop_input(MiniBombersAppState *s,const InputEvent *e)
     }
     else if (e->button!=INPUT_A && e->button!=INPUT_CLICK) return APP_RESULT_CONTINUE;
     if (s->multiplayer) arena_buy(a,&s->game,s->shop_selection);
-    else mini_bombers_game_buy_upgrade(&s->game,s->shop_selection);
+    else pico_bombers_game_buy_upgrade(&s->game,s->shop_selection);
     return APP_RESULT_REDRAW;
 }
 
@@ -55,14 +55,14 @@ static const unsigned tools[]={0,TOOL_REMOTE,TOOL_TRIGGER,TOOL_MINE,TOOL_CLUSTER
 static const char *const tool_names[]={"Aim TNT","Remote","Detonate","Proximity","Cluster","Mega TNT"};
 enum { TOOL_COUNT=sizeof(tools)/sizeof(*tools) };
 
-static unsigned stock(const MiniBombersGame *g,unsigned row)
+static unsigned stock(const PicoBombersGame *g,unsigned row)
 {
     if (!row) return g->miner.tnt;
-    if (row==2) return mini_remote_count(g);
+    if (row==2) return pb_remote_count(g);
     return ((const uint8_t *)&g->miner.kit)[tools[row]-TOOL_REMOTE];
 }
 
-static void open_kit(MiniBombersAppState *s)
+static void open_kit(PicoBombersAppState *s)
 {
     s->held_directions=0;
     s->aim=3;
@@ -74,7 +74,7 @@ static void open_kit(MiniBombersAppState *s)
         if (stock(&s->game,i)) { s->menu.page=MENU_KIT; break; }
 }
 
-static AppResult kit_input(MiniBombersAppState *s,const InputEvent *e)
+static AppResult kit_input(PicoBombersAppState *s,const InputEvent *e)
 {
     if (e->action!=INPUT_PRESSED) return APP_RESULT_CONTINUE;
     MineMenu *m=&s->menu;
@@ -95,20 +95,20 @@ static AppResult kit_input(MiniBombersAppState *s,const InputEvent *e)
         const unsigned tool=tools[m->selected];
         if (!stock(&s->game,m->selected)) return APP_RESULT_REDRAW;
         if (!tool) m->page=MENU_TNT;
-        else if (tool==TOOL_TRIGGER || mini_bombers_can_plant(&s->game))
+        else if (tool==TOOL_TRIGGER || pico_bombers_can_plant(&s->game))
         {
-            if (s->multiplayer ? arena_tnt(&s->arena,tool) : mini_use_tool(&s->game,tool))
+            if (s->multiplayer ? arena_tnt(&s->arena,tool) : pb_use_tool(&s->game,tool))
                 m->page=MENU_CLOSED;
         }
     }
     return APP_RESULT_REDRAW;
 }
 
-static void draw_kit(DisplaySurface *d,const MiniBombersAppState *s)
+static void draw_kit(DisplaySurface *d,const PicoBombersAppState *s)
 {
     const bool big=d->height>=300;
     const DisplayColor dark=0x0883,gold=0xfe2a;
-    const MiniKit *kit=&s->game.miner.kit;
+    const PicoBombersKit *kit=&s->game.miner.kit;
     display_clear(d,dark);
     char line[52];
     if (big)
@@ -141,21 +141,21 @@ static void draw_kit(DisplaySurface *d,const MiniBombersAppState *s)
         }
     }
     const int i=s->menu.selected;
-    const char *hint=!stock(&s->game,i) ? "Empty" : i!=2 && !mini_bombers_can_plant(&s->game) ?
+    const char *hint=!stock(&s->game,i) ? "Empty" : i!=2 && !pico_bombers_can_plant(&s->game) ?
         "Bomb busy" : i==2 ? "Fire remote" : i==0 ? "Aim TNT" : "Plant here";
     snprintf(line,sizeof(line),"%s%s %s   %s Back",big ? "Up/Down   " : "",big?"BTN1":"A",hint,big?"BTN2":"B");
     centered(d,d->height-(big ? 30 : 16),line,big ? DISPLAY_FONT_COMPACT : DISPLAY_FONT_SMALL,gold,dark);
 }
 
-static void draw_shop(DisplaySurface *d,const MiniBombersAppState *s)
+static void draw_shop(DisplaySurface *d,const PicoBombersAppState *s)
 {
     const bool big=d->height>=300;
-    const MiniBombersGame *g=&s->game;
+    const PicoBombersGame *g=&s->game;
     const int cursor=s->shop_selection, first=first_item(cursor);
     const DisplayColor dark=0x0883,gold=0xfe2a,cyan=0x7f3b,white=DISPLAY_COLOR_WHITE;
     char line[64];
     display_clear(d,dark);
-    if (big) centered(d,5,mini_region_name(g->level),DISPLAY_FONT_MEDIUM,gold,dark);
+    if (big) centered(d,5,pb_region_name(g->level),DISPLAY_FONT_MEDIUM,gold,dark);
     snprintf(line,sizeof(line),"Mine %u/15  $%lu  %u/11",g->level,(unsigned long)g->cash,cursor+1);
     centered(d,big ? 30 : 3,line,big ? DISPLAY_FONT_COMPACT : DISPLAY_FONT_SMALL,white,dark);
     mission_text(line,sizeof(line),g,false,!big);
@@ -163,7 +163,7 @@ static void draw_shop(DisplaySurface *d,const MiniBombersAppState *s)
     centered(d,big ? 52 : 100,line,DISPLAY_FONT_SMALL,cyan,dark);
     if (big)
     {
-        for (int i=0;i<MINI_MINES;i++)
+        for (int i=0;i<PB_MINES;i++)
         {
             const int x=36+i*27+6*(i/3);
             const DisplayColor c=i+1<g->level ? cyan : i+1==g->level ? gold : 0x422a;
@@ -174,16 +174,16 @@ static void draw_shop(DisplaySurface *d,const MiniBombersAppState *s)
     for (int row=0;row<3;row++)
     {
         const int i=first+row,y=(big ? 92 : 24)+row*(big ? 48 : 25);
-        const uint16_t cost=mini_bombers_game_upgrade_cost(g,i);
+        const uint16_t cost=pico_bombers_game_upgrade_cost(g,i);
         const DisplayColor fill=i==cursor ? 0x2aab : 0x1926;
         display_fill_rectangle(d,6,y,d->width-12,big ? 45 : 22,fill);
         if (i==cursor) display_fill_rectangle(d,6,y,4,big ? 45 : 22,gold);
-        if (i==MINI_BOMBERS_EQUIPMENT_FUSE)
+        if (i==PICO_BOMBERS_EQUIPMENT_FUSE)
             snprintf(line,sizeof(line),"Fuse %u.%02us",g->bomb_fuse_ms/1000,(g->bomb_fuse_ms%1000)/10);
         else snprintf(line,sizeof(line),"%s %u",gear_names[i],i==0 ? g->blast_radius : i==2 ?
-            g->bomb_capacity : ((const uint8_t *)&g->miner.kit)[i-MINI_REMOTE]);
+            g->bomb_capacity : ((const uint8_t *)&g->miner.kit)[i-PB_REMOTE]);
         display_draw_text_with_font(d,15,y+(big ? 4 : 3),line,DISPLAY_FONT_COMPACT,white,fill);
-        const bool longer=i==0 && cost && g->bomb_fuse_ms<mini_minimum_fuse(g->blast_radius+1);
+        const bool longer=i==0 && cost && g->bomb_fuse_ms<pb_minimum_fuse(g->blast_radius+1);
         if (big)
             display_draw_text_with_font(d,15,y+25,longer ? "Also extends fuse" : gear_help[i],
                 DISPLAY_FONT_SMALL,cyan,fill);

@@ -11,8 +11,8 @@
 #include "input_events.h"
 #include "launcher_app.h"
 #include "network_service.h"
-#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
-#include "mini_bombers_app.h"
+#if APP_ENABLE_PICO_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
+#include "pico_bombers_app.h"
 #include "pico/stdio_usb.h"
 #include <stdio.h>
 #endif
@@ -61,7 +61,7 @@ static void update_led(RenderResult frame, uint32_t now)
     platform_rgb_led_set(next >> 16, next >> 8, next);
 }
 
-#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
+#if APP_ENABLE_PICO_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
 #if APP_COOP_SELFTEST
 #include "coop_selftest.inc"
 #endif
@@ -72,9 +72,9 @@ static void poll_game_stats(uint32_t now, uint32_t elapsed, RenderResult result)
     static uint32_t moving_ms, render_max, worker_frames;
     static bool stalled;
     const Application *app = app_manager_active_application(&manager);
-    MiniBombersStats stats;
-    const bool active = (app == &mini_bombers_application || app == &mini_bombers_iso_application)
-        && mini_bombers_stats(manager.active_slot->state,&stats);
+    PicoBombersStats stats;
+    const bool active = (app == &pico_bombers_application || app == &pico_bombers_iso_application)
+        && pico_bombers_stats(manager.active_slot->state,&stats);
     if (!active)
     {
         last = now;
@@ -120,7 +120,7 @@ static void poll_game_stats(uint32_t now, uint32_t elapsed, RenderResult result)
     if (command == 'b')
     {
         if (app != &launcher_application || !render_service_probe(&manager,
-            &mini_bombers_iso_application,mini_bombers_prepare_benchmark))
+            &pico_bombers_iso_application,pico_bombers_prepare_benchmark))
             puts("ISO benchmark busy");
         return;
     }
@@ -191,7 +191,7 @@ static void ui_task(void *parameter)
         app_manager_update(&manager, elapsed_ms);
         const RenderResult result = render_service_poll(&manager);
         update_led(result,now_ms);
-#if APP_ENABLE_MINI_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
+#if APP_ENABLE_PICO_BOMBERS && defined(CYW43_WL_GPIO_LED_PIN)
         poll_game_stats(now_ms,elapsed_ms,result);
 #endif
         vTaskDelay(pdMS_TO_TICKS(5));

@@ -44,7 +44,8 @@ For a Pico W wired to the SpotPear display, choose one memory-focused preset:
 
 The underlying `APP_ENABLE_PLATFORMER` and `APP_ENABLE_SSH` CMake options can
 also be set independently for custom builds. The normal Pico and Pico W
-presets keep both enabled.
+presets keep both enabled. Set `-DAPP_ENABLE_PICO_BOMBERS=OFF` to omit both
+Pico Bombers views from a custom build.
 
 For the EP-0172 kit, use `apps-pico-ep0172-debug`,
 `apps-picow-ep0172-debug`, or `apps-pico2w-ep0172-debug`. Their UF2 files are
@@ -55,7 +56,7 @@ and Platformer Demo. See
 [docs/hardware/geeekpi-ep0172.md](docs/hardware/geeekpi-ep0172.md) for the pin
 map and implementation notes.
 
-The Pico 2 W EP-0172 preset uses FreeRTOS SMP. Both Mini Bombers views
+The Pico 2 W EP-0172 preset uses FreeRTOS SMP. Both Pico Bombers views
 and Platformer can draw on Core 1 while input, networking and simulation
 continue on Core 0. Send `r` over USB serial for the current core assignments.
 The co-op `t` report includes `core1Frames` for the sampling interval.
@@ -101,7 +102,7 @@ On EP-0172, the analog joystick provides directions, BTN1 is Select/Click, and
 BTN2 is B/Back. Hold BTN1+BTN2 for 750 ms to return to the launcher; this
 replaces the A+B gesture because the kit has no separate A button or joystick
 switch. The onboard RGB LED is dim blue during boot and red if startup fails.
-After boot it stays off except for visible Mini Bombers explosions, which
+After boot it stays off except for visible Pico Bombers explosions, which
 flash warm yellow and fade to red. The touch panel can select launcher
 entries, menu controls, calculator keys, and virtual-keyboard keys.
 
@@ -112,7 +113,7 @@ and eight sprites, and B resets the camera. The HUD reports CPU render time;
 the LCD transfer continues asynchronously through DMA. The 240 x 240 SpotPear
 variant exposes more vertical scenery while preserving the same world layout.
 
-Mini Bombers is an original adaptation inspired by Skitso Productions' DOS
+Pico Bombers is an original adaptation inspired by Skitso Productions' DOS
 gameplay, using new code and artwork. Explore a scrolling 96 x 64 mine under
 fog of war, dig through earth, collect treasure for cash, avoid or
 blast roaming monsters, and uncover the hidden exit. A pre-mission shop spends
@@ -122,7 +123,7 @@ BTN1 places a bomb, BTN2 opens the map, and holding BTN1+BTN2 returns home. Tap
 **BOMB** or **KIT** in the EP-0172 HUD for direct access. Its
 transient state is released when returning to the launcher.
 
-Choose **Mini Bombers ISO** for a lantern-lit dungeon with a cloaked miner,
+Choose **Pico Bombers ISO** for a lantern-lit dungeon with a cloaked miner,
 raised stone walls and textured earth. Both views have clusters of solid rock
 and a single winding mine track. Look for old retaining walls at the entrance,
 along the track and beside waterfalls. In ISO, broken brickwork and timber
@@ -182,7 +183,7 @@ ladder in ISO or a green square with a bright stripe in top-down. Once the
 goal is complete, stand on the exit and press **BTN1** or **A** to leave.
 You can explore after finding it.
 
-![Buried dirt and the uncovered exit in both views](docs/mini-bombers-exit.png)
+![Buried dirt and the uncovered exit in both views](docs/pico-bombers-exit.png)
 
 Gems give a direction at 25%, a search area on the map at 50%, a smaller
 area and a visible exit on explored ground at 75%, and the exact location
@@ -292,7 +293,7 @@ and monsters remain active, so find a safe place before checking the map.
 
 ### Two-player co-op
 
-Open either Mini Bombers view on each Wi-Fi board. A Pico W with the
+Open either Pico Bombers view on each Wi-Fi board. A Pico W with the
 Waveshare 1.14 can host or join a Pico 2 W with the EP-0172. Flash the
 matching build for each board from the same revision.
 
@@ -328,7 +329,7 @@ by standing on their tile or one step away. This restores the spent life.
 Otherwise they respawn at camp. If both go down, both return immediately.
 Running out of lives ends the attempt.
 
-The optional [two-board hardware self-test](docs/architecture/mini-bombers-plan.md#two-board-hardware-self-test)
+The optional [two-board hardware self-test](docs/architecture/pico-bombers-plan.md#two-board-hardware-self-test)
 drives both Picos over USB, compares shared game state and tests recovery
 from a simulated packet outage.
 

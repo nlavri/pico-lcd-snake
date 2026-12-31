@@ -77,22 +77,22 @@ static DisplayColor terrain(int tile)
 {
     switch (tile)
     {
-        case MINI_BOMBERS_SEALED:
-        case MINI_BOMBERS_ROCK: return ROCK;
-        case MINI_BOMBERS_CRACK: return RGB(255,174,64);
-        case MINI_BOMBERS_RELIC: return GEM;
-        case MINI_BOMBERS_BURNT_MARSH:
-        case MINI_BOMBERS_MARSH: return RGB(70,116,76);
-        case MINI_BOMBERS_FUNGUS: return RGB(71,142,132);
-        case MINI_BOMBERS_HIDDEN_EXIT:
-        case MINI_BOMBERS_DIRT: return EARTH;
-        case MINI_BOMBERS_STREAM:
-        case MINI_BOMBERS_LAKE:
-        case MINI_BOMBERS_FALL_POOL: return WATER;
-        case MINI_BOMBERS_PUDDLE: return RGB(112,158,161);
-        case MINI_BOMBERS_TARMAC: return RGB(225,154,83);
-        case MINI_BOMBERS_BRIDGE: return TIMBER;
-        case MINI_BOMBERS_CAMPFIRE: return RGB(255,121,45);
+        case PICO_BOMBERS_SEALED:
+        case PICO_BOMBERS_ROCK: return ROCK;
+        case PICO_BOMBERS_CRACK: return RGB(255,174,64);
+        case PICO_BOMBERS_RELIC: return GEM;
+        case PICO_BOMBERS_BURNT_MARSH:
+        case PICO_BOMBERS_MARSH: return RGB(70,116,76);
+        case PICO_BOMBERS_FUNGUS: return RGB(71,142,132);
+        case PICO_BOMBERS_HIDDEN_EXIT:
+        case PICO_BOMBERS_DIRT: return EARTH;
+        case PICO_BOMBERS_STREAM:
+        case PICO_BOMBERS_LAKE:
+        case PICO_BOMBERS_FALL_POOL: return WATER;
+        case PICO_BOMBERS_PUDDLE: return RGB(112,158,161);
+        case PICO_BOMBERS_TARMAC: return RGB(225,154,83);
+        case PICO_BOMBERS_BRIDGE: return TIMBER;
+        case PICO_BOMBERS_CAMPFIRE: return RGB(255,121,45);
         default: return FLOOR;
     }
 }
@@ -143,22 +143,22 @@ static void locator(DisplaySurface *s, Point p, int k, DisplayColor color)
     mark(s,p,2*k,color);
 }
 
-static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
+static int draw_chart(DisplaySurface *s, const PicoBombersGame *g, Chart c)
 {
     int known = 0;
     const int k = c.k;
-    Point gates[MINI_MAX_CAVES];
+    Point gates[PB_MAX_CAVES];
     int gate_count=0;
-    for (int y=0; y<MINI_BOMBERS_ROWS; ++y)
-        for (int x=0; x<MINI_BOMBERS_COLUMNS; ++x)
+    for (int y=0; y<PICO_BOMBERS_ROWS; ++y)
+        for (int x=0; x<PICO_BOMBERS_COLUMNS; ++x)
         {
             const Point p = project(c,x,y);
-            const bool seen = mini_bombers_game_is_revealed(g,x,y);
+            const bool seen = pico_bombers_game_is_revealed(g,x,y);
             known += seen;
             const DisplayColor fog = (x%16 == 0 || y%16 == 0) ? RGB(40,54,70) : RGB(26,37,52);
-            if (seen && gate_count<MINI_MAX_CAVES && mini_bombers_cave_door(g,x,y,g->tiles[y][x]))
+            if (seen && gate_count<PB_MAX_CAVES && pico_bombers_cave_door(g,x,y,g->tiles[y][x]))
                 gates[gate_count++]=p;
-            const DisplayColor color = seen ? terrain(mini_bombers_visible_tile(g,x,y)) : fog;
+            const DisplayColor color = seen ? terrain(pico_bombers_visible_tile(g,x,y)) : fog;
             if (c.iso)
                 display_fill_rectangle(s,p.x-(k==2 ? 2 : 0),p.y,k*k,1,color);
             else
@@ -167,22 +167,22 @@ static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
                 display_fill_rectangle(s,p.x,p.y,end.x-p.x,end.y-p.y,color);
             }
         }
-    for (int y=0; y<MINI_BOMBERS_ROWS; ++y)
-        for (int x=0; x<MINI_BOMBERS_COLUMNS; ++x)
+    for (int y=0; y<PICO_BOMBERS_ROWS; ++y)
+        for (int x=0; x<PICO_BOMBERS_COLUMNS; ++x)
         {
             const int tile = g->tiles[y][x];
-            if (tile != MINI_BOMBERS_TREASURE &&
-                tile != MINI_BOMBERS_OPEN_EXIT &&
-                tile != MINI_BOMBERS_BRIDGE) continue;
-            if (!mini_bombers_game_is_revealed(g,x,y)) continue;
-            if (tile == MINI_BOMBERS_BRIDGE)
+            if (tile != PICO_BOMBERS_TREASURE &&
+                tile != PICO_BOMBERS_OPEN_EXIT &&
+                tile != PICO_BOMBERS_BRIDGE) continue;
+            if (!pico_bombers_game_is_revealed(g,x,y)) continue;
+            if (tile == PICO_BOMBERS_BRIDGE)
                 crossing(s,project(c,x,y),k);
             else
-                mark(s,project(c,x,y),tile == MINI_BOMBERS_OPEN_EXIT ? 2*k : k,
-                    tile == MINI_BOMBERS_OPEN_EXIT ? (g->boss_hp ? RED : EXIT) : GEM);
+                mark(s,project(c,x,y),tile == PICO_BOMBERS_OPEN_EXIT ? 2*k : k,
+                    tile == PICO_BOMBERS_OPEN_EXIT ? (g->boss_hp ? RED : EXIT) : GEM);
         }
     // A survey narrows the search without exposing unexplored terrain.
-    const unsigned hint=mini_exit_hint(g);
+    const unsigned hint=pb_exit_hint(g);
     if (hint>=4) mark(s,project(c,g->exit_x,g->exit_y),2*k,g->boss_hp ? RED : EXIT);
     else if (hint>=2)
     {
@@ -199,11 +199,11 @@ static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
     }
     // Draw discovered entrances above terrain and loot, below moving actors.
     for (int i=0; i<gate_count; i++) cave_marker(s,gates[i],k);
-    for (int i=0; i<MINI_BOMBERS_MAX_ENEMIES; i++)
+    for (int i=0; i<PICO_BOMBERS_MAX_ENEMIES; i++)
     {
-        const MiniBombersEnemy *e = &g->enemies[i];
+        const PicoBombersEnemy *e = &g->enemies[i];
         if (!i && g->boss_hp) mark(s,project(c,e->x,e->y),3*k,FOE);
-        else if (e->alive && mini_bombers_game_is_revealed(g,e->x,e->y))
+        else if (e->alive && pico_bombers_game_is_revealed(g,e->x,e->y))
             mark(s,project(c,e->x,e->y),k,FOE);
     }
     const Point me = project(c,g->miner.player_x,g->miner.player_y);
@@ -217,10 +217,10 @@ static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
             display_fill_rectangle(s,me.x+1,me.y-2*k,2*k,4*k+1,color);
         else mark(s,ally,2*k,color);
     }
-    return known*100/(MINI_BOMBERS_ROWS*MINI_BOMBERS_COLUMNS);
+    return known*100/(PICO_BOMBERS_ROWS*PICO_BOMBERS_COLUMNS);
 }
 
-void mine_menu_draw(const MineMenu *m, DisplaySurface *s, const MiniBombersGame *g,
+void mine_menu_draw(const MineMenu *m, DisplaySurface *s, const PicoBombersGame *g,
     bool iso, bool stalled)
 {
     const int k = s->width >= 400 ? 2 : 1;
@@ -237,7 +237,7 @@ void mine_menu_draw(const MineMenu *m, DisplaySurface *s, const MiniBombersGame 
         snprintf(buf,sizeof(buf),"X%02d Y%02d",g->miner.player_x+1,g->miner.player_y+1);
     else snprintf(buf,sizeof(buf),"MINE %u",g->level);
     label(s,33*k,7*k,buf,font,GOLD,PANEL);
-    const char *status = g->status != MINI_BOMBERS_PLAYING ? "ROUND END" :
+    const char *status = g->status != PICO_BOMBERS_PLAYING ? "ROUND END" :
         !g->coop ? "PAUSED" : stalled ? "SYNCING" : pocket ? "CO-OP" : "CO-OP LIVE";
     label(s,205*k,7*k,status,font,stalled ? RED : g->coop ? EXIT : MUTED,PANEL);
     if (confirm)
@@ -253,7 +253,7 @@ void mine_menu_draw(const MineMenu *m, DisplaySurface *s, const MiniBombersGame 
         display_fill_rectangle(s,4*k,top,166*k,bottom-top,RGB(6,10,17));
         const int percent = draw_chart(s,g,(Chart){87*k,cy,k,iso});
         if (g->boss_hp) snprintf(buf,sizeof(buf),"BOSS HP %u",g->boss_hp);
-        else if (mini_exit_hint(g)>=2) snprintf(buf,sizeof(buf),mini_exit_hint(g)==4 ? "EXIT MARKED" : "EXIT ZONE");
+        else if (pb_exit_hint(g)>=2) snprintf(buf,sizeof(buf),pb_exit_hint(g)==4 ? "EXIT MARKED" : "EXIT ZONE");
         else snprintf(buf,sizeof(buf),"%d%% EXPLORED",percent);
         label(s,113*k,7*k,buf,font,WHITE,PANEL);
         display_fill_rectangle(s,key,top,s->width-key-4*k,bottom-top,PANEL);

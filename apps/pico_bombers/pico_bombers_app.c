@@ -1,10 +1,10 @@
-#include "mini_bombers_app.h"
+#include "pico_bombers_app.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "mini_bombers_game.h"
+#include "pico_bombers_game.h"
 #include "arena.h"
 #include "mine_menu.h"
 #include "platform/preferences.h"
@@ -23,9 +23,9 @@ enum
     DIRECTION_RIGHT = 1u << 3,
 };
 
-typedef struct MiniBombersAppState
+typedef struct PicoBombersAppState
 {
-    MiniBombersGame game;
+    PicoBombersGame game;
     Arena arena;
     bool multiplayer;
     MineMenu menu;
@@ -40,18 +40,18 @@ typedef struct MiniBombersAppState
     bool hosting, saved_win;
     bool start_visible;
     bool shop_visible, save_failed;
-} MiniBombersAppState;
+} PicoBombersAppState;
 
 _Static_assert(
-    sizeof(MiniBombersAppState) <= 8192,
-    "Mini Bombers state must stay inside its 8 KiB budget");
+    sizeof(PicoBombersAppState) <= 8192,
+    "Pico Bombers state must stay inside its 8 KiB budget");
 
-bool mini_bombers_stats(const void *memory, MiniBombersStats *stats)
+bool pico_bombers_stats(const void *memory, PicoBombersStats *stats)
 {
-    const MiniBombersAppState *s = memory;
+    const PicoBombersAppState *s = memory;
     if (!s->multiplayer) return false;
     const Arena *a = &s->arena;
-    *stats = (MiniBombersStats){
+    *stats = (PicoBombersStats){
         .phase = a->syncing || a->request_sync ? "restore" : !a->playing ? "lobby" : a->launching && a->shopping ? "launch" :
             a->shopping ? (a->done ? "ready" : "shop") :
             s->menu.page==MENU_TNT ? "aim" : s->menu.page ? "map" : "mine",
@@ -68,15 +68,15 @@ static uint32_t game_random(void *context)
     return platform_random_u32();
 }
 
-static void reset_game(MiniBombersAppState *state, bool advance)
+static void reset_game(PicoBombersAppState *state, bool advance)
 {
-    if (advance && state->game.level<MINI_MINES)
-        mini_bombers_game_start_level(&state->game,mini_next_level(&state->game));
+    if (advance && state->game.level<PB_MINES)
+        pico_bombers_game_start_level(&state->game,pb_next_level(&state->game));
     else
-        mini_begin(&state->game,game_random,NULL,false,
-            !advance && state->game.status==MINI_BOMBERS_LOST ? mini_next_level(&state->game) : 1);
+        pb_begin(&state->game,game_random,NULL,false,
+            !advance && state->game.status==PICO_BOMBERS_LOST ? pb_next_level(&state->game) : 1);
     state->held_directions = 0;
-    state->arena.pickups=(MiniPickupLog){0};
+    state->arena.pickups=(PicoBombersPickupLog){0};
     state->shop_visible = true;
 }
 
@@ -85,20 +85,20 @@ static void centered(DisplaySurface *, int, const char *, DisplayFont, DisplayCo
 static void exit_legend(DisplaySurface *s, bool iso, int y);
 #include "campaign_menu.inc"
 
-static bool mini_bombers_start(void *state_memory, AppContext *context)
+static bool pico_bombers_start(void *state_memory, AppContext *context)
 {
-    MiniBombersAppState *state = state_memory;
+    PicoBombersAppState *state = state_memory;
     state->context = context;
     state->aim = 0;
     state->click_switch = !context->analog_stick && context->display_height==135;
     state->multiplayer = false;
     state->scenery_ms = 0;
-    state->arena.pickups=(MiniPickupLog){0};
+    state->arena.pickups=(PicoBombersPickupLog){0};
     state->held_directions=0;
     state->save_failed=false;
     state->saved_win=false;
     select_profile(state,false);
-    mini_begin(&state->game,game_random,NULL,false,1);
+    pb_begin(&state->game,game_random,NULL,false,1);
     state->start_visible = true;
     state->help_page = 0;
     state->menu = (MineMenu){0};
@@ -107,32 +107,32 @@ static bool mini_bombers_start(void *state_memory, AppContext *context)
     return true;
 }
 
-static MiniBombersDirection button_direction(InputButton button)
+static PicoBombersDirection button_direction(InputButton button)
 {
-    if (button == INPUT_UP) return MINI_BOMBERS_DIRECTION_UP;
-    if (button == INPUT_DOWN) return MINI_BOMBERS_DIRECTION_DOWN;
-    if (button == INPUT_LEFT) return MINI_BOMBERS_DIRECTION_LEFT;
-    if (button == INPUT_RIGHT) return MINI_BOMBERS_DIRECTION_RIGHT;
-    return MINI_BOMBERS_DIRECTION_NONE;
+    if (button == INPUT_UP) return PICO_BOMBERS_DIRECTION_UP;
+    if (button == INPUT_DOWN) return PICO_BOMBERS_DIRECTION_DOWN;
+    if (button == INPUT_LEFT) return PICO_BOMBERS_DIRECTION_LEFT;
+    if (button == INPUT_RIGHT) return PICO_BOMBERS_DIRECTION_RIGHT;
+    return PICO_BOMBERS_DIRECTION_NONE;
 }
 
-static uint8_t direction_mask(MiniBombersDirection direction)
+static uint8_t direction_mask(PicoBombersDirection direction)
 {
-    if (direction == MINI_BOMBERS_DIRECTION_UP) return DIRECTION_UP;
-    if (direction == MINI_BOMBERS_DIRECTION_DOWN) return DIRECTION_DOWN;
-    if (direction == MINI_BOMBERS_DIRECTION_LEFT) return DIRECTION_LEFT;
-    if (direction == MINI_BOMBERS_DIRECTION_RIGHT) return DIRECTION_RIGHT;
+    if (direction == PICO_BOMBERS_DIRECTION_UP) return DIRECTION_UP;
+    if (direction == PICO_BOMBERS_DIRECTION_DOWN) return DIRECTION_DOWN;
+    if (direction == PICO_BOMBERS_DIRECTION_LEFT) return DIRECTION_LEFT;
+    if (direction == PICO_BOMBERS_DIRECTION_RIGHT) return DIRECTION_RIGHT;
     return 0;
 }
 
 static void stop_game(void *memory)
 {
-    MiniBombersAppState *s = memory;
+    PicoBombersAppState *s = memory;
     if (s->multiplayer && !s->arena.busy)
         s->context->network->peer_stop();
 }
 
-static unsigned grid_aim(const MiniBombersAppState *s, bool iso)
+static unsigned grid_aim(const PicoBombersAppState *s, bool iso)
 {
     // Screen up is northwest in the diamond projection.
     return iso ? (s->aim+6)%8+1 : s->aim;
@@ -147,7 +147,7 @@ static uint8_t stick_aim(int x, int y, uint8_t previous)
     return y<0 ? (x>0 ? 2 : 8) : (x>0 ? 4 : 6);
 }
 
-static AppResult aim_event(MiniBombersAppState *s, const InputEvent *e, bool iso)
+static AppResult aim_event(PicoBombersAppState *s, const InputEvent *e, bool iso)
 {
     if (e->action!=INPUT_PRESSED) return APP_RESULT_CONTINUE;
     if (e->button==INPUT_B || (s->click_switch && e->button==INPUT_CLICK))
@@ -157,25 +157,25 @@ static AppResult aim_event(MiniBombersAppState *s, const InputEvent *e, bool iso
         if (s->context->analog_stick)
             s->aim=stick_aim(s->context->stick_x,s->context->stick_y,s->aim);
         const unsigned dir=grid_aim(s,iso);
-        BlastCell cells[MINI_BOMBERS_TNT_CELLS];
-        const MiniBombersMiner *m=&s->game.miner;
-        if (!m->tnt || !mini_bombers_can_plant(&s->game) || !mini_bombers_tnt_path(&s->game,m->player_x,m->player_y,dir,cells))
+        BlastCell cells[PICO_BOMBERS_TNT_CELLS];
+        const PicoBombersMiner *m=&s->game.miner;
+        if (!m->tnt || !pico_bombers_can_plant(&s->game) || !pico_bombers_tnt_path(&s->game,m->player_x,m->player_y,dir,cells))
             return APP_RESULT_CONTINUE;
-        if (s->multiplayer ? arena_tnt(&s->arena,dir) : mini_bombers_place_tnt(&s->game,dir))
+        if (s->multiplayer ? arena_tnt(&s->arena,dir) : pico_bombers_place_tnt(&s->game,dir))
             s->menu.page=MENU_CLOSED;
     }
     else if (!s->context->analog_stick)
     {
-        const MiniBombersDirection d=button_direction(e->button);
+        const PicoBombersDirection d=button_direction(e->button);
         if (!d) return APP_RESULT_CONTINUE;
         // A four-way pad can still select all eight bearings.
-        s->aim=(s->aim+(d==MINI_BOMBERS_DIRECTION_LEFT || d==MINI_BOMBERS_DIRECTION_UP ? 6 : 0))%8+1;
+        s->aim=(s->aim+(d==PICO_BOMBERS_DIRECTION_LEFT || d==PICO_BOMBERS_DIRECTION_UP ? 6 : 0))%8+1;
     }
     return APP_RESULT_REDRAW;
 }
 
 // Digital and analog boards feed the same solo and network steering path.
-static void steering(const MiniBombersAppState *s, int *x, int *y)
+static void steering(const PicoBombersAppState *s, int *x, int *y)
 {
     if (s->context->analog_stick)
     {
@@ -189,18 +189,18 @@ static void steering(const MiniBombersAppState *s, int *x, int *y)
 }
 
 static void diamond(DisplaySurface *s, int x, int y, int h, DisplayColor color);
-static void mission_text(char *, size_t, const MiniBombersGame *, bool, bool);
+static void mission_text(char *, size_t, const PicoBombersGame *, bool, bool);
 #include "equipment.inc"
 
 static AppResult dispatch_event(void *state_memory, const InputEvent *event, bool iso)
 {
-    MiniBombersAppState *state = state_memory;
+    PicoBombersAppState *state = state_memory;
     if (state->start_visible) return start_input(state,event);
     if (state->multiplayer && (state->arena.syncing || state->arena.request_sync))
     {
         if (event->button!=INPUT_B || event->action!=INPUT_PRESSED) return APP_RESULT_CONTINUE;
         stop_game(state);
-        return mini_bombers_start(state,state->context) ? APP_RESULT_REDRAW : APP_RESULT_HOME;
+        return pico_bombers_start(state,state->context) ? APP_RESULT_REDRAW : APP_RESULT_HOME;
     }
     if (state->menu.page==MENU_KIT) return kit_input(state,event);
     if (state->menu.page==MENU_TNT) return aim_event(state,event,iso);
@@ -219,14 +219,14 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
         if (state->menu.page==MENU_HELP) state->help_page=0;
         if (state->menu.page==MENU_TNT)
         {
-            if (state->game.status==MINI_BOMBERS_PLAYING) open_kit(state);
+            if (state->game.status==PICO_BOMBERS_PLAYING) open_kit(state);
             else state->menu=(MineMenu){.page=MENU_MAP,.selected=2};
         }
         return result;
     }
     const bool in_mine = state->multiplayer ? state->arena.playing && !state->arena.shopping :
         !state->start_visible && !state->shop_visible;
-    if (in_mine && event->action==INPUT_PRESSED && state->game.status==MINI_BOMBERS_PLAYING &&
+    if (in_mine && event->action==INPUT_PRESSED && state->game.status==PICO_BOMBERS_PLAYING &&
         ((state->click_switch && event->button==INPUT_CLICK) ||
          (event->button==INPUT_TOUCH && event->y<40 && state->context->display_width>=400 &&
           event->x>=state->context->display_width-166 && event->x<state->context->display_width-90)))
@@ -240,8 +240,8 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
         state->menu = (MineMenu){.page=MENU_MAP};
         return APP_RESULT_REDRAW;
     }
-    const MiniBombersDirection direction = button_direction(event->button);
-    if (in_mine && direction != MINI_BOMBERS_DIRECTION_NONE)
+    const PicoBombersDirection direction = button_direction(event->button);
+    if (in_mine && direction != PICO_BOMBERS_DIRECTION_NONE)
     {
         const uint8_t mask=direction_mask(direction);
         if (event->action==INPUT_RELEASED) state->held_directions &= (uint8_t)~mask;
@@ -260,13 +260,13 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
         if (event->button == INPUT_B && event->action == INPUT_PRESSED)
         {
             stop_game(state);
-            return mini_bombers_start(state,state->context) ? APP_RESULT_REDRAW : APP_RESULT_HOME;
+            return pico_bombers_start(state,state->context) ? APP_RESULT_REDRAW : APP_RESULT_HOME;
         }
         const bool confirm = event->action == INPUT_PRESSED &&
             (event->button == INPUT_CLICK || event->button == INPUT_A);
         if (a->playing && (confirm || (event->button==INPUT_TOUCH && event->action==INPUT_PRESSED &&
             event->y<40 && event->x>=state->context->display_width-90 &&
-            state->game.status==MINI_BOMBERS_PLAYING))) arena_action(a,&state->game);
+            state->game.status==PICO_BOMBERS_PLAYING))) arena_action(a,&state->game);
         return APP_RESULT_REDRAW;
     }
     if (state->shop_visible) return shop_input(state,event);
@@ -275,7 +275,7 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
         const uint16_t hud_height = state->context->display_height >= 300 ? 40 : 27;
         if (event->y < hud_height && event->x >= state->context->display_width - 90)
         {
-            return mini_bombers_game_place_bomb(&state->game)
+            return pico_bombers_game_place_bomb(&state->game)
                 ? APP_RESULT_REDRAW : APP_RESULT_CONTINUE;
         }
         return APP_RESULT_CONTINUE;
@@ -287,12 +287,12 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
     }
     if (event->button == INPUT_CLICK || event->button == INPUT_A)
     {
-        if (state->game.status != MINI_BOMBERS_PLAYING)
+        if (state->game.status != PICO_BOMBERS_PLAYING)
         {
-            reset_game(state, state->game.status == MINI_BOMBERS_WON);
+            reset_game(state, state->game.status == PICO_BOMBERS_WON);
             return APP_RESULT_REDRAW;
         }
-        if (mini_bombers_game_place_bomb(&state->game))
+        if (pico_bombers_game_place_bomb(&state->game))
         {
             return APP_RESULT_REDRAW;
         }
@@ -302,15 +302,15 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
 
 static AppResult handle_event(void *memory, const InputEvent *event, bool iso)
 {
-    MiniBombersAppState *s=memory;
+    PicoBombersAppState *s=memory;
     const AppResult result=dispatch_event(memory,event,iso);
     if (s->multiplayer && (s->arena.syncing || s->arena.request_sync)) return result;
-    if (s->game.status==MINI_BOMBERS_WON) checkpoint_win(s);
+    if (s->game.status==PICO_BOMBERS_WON) checkpoint_win(s);
     else s->saved_win=false;
     return result;
 }
 
-static AppResult mini_bombers_handle_event(void *memory, const InputEvent *event)
+static AppResult pico_bombers_handle_event(void *memory, const InputEvent *event)
 {
     return handle_event(memory,event,false);
 }
@@ -322,7 +322,7 @@ static AppResult iso_handle_event(void *memory, const InputEvent *event)
 
 static AppResult update_view(void *memory, uint32_t elapsed_ms, bool iso)
 {
-    MiniBombersAppState *state = memory;
+    PicoBombersAppState *state = memory;
     const bool aiming=state->menu.page==MENU_TNT;
     const uint8_t previous_aim=state->aim;
     if (aiming && state->context->analog_stick)
@@ -343,7 +343,7 @@ static AppResult update_view(void *memory, uint32_t elapsed_ms, bool iso)
         const uint16_t room = a->link.room;
         // The menu is local. Continue exchanging turns with a centred stick.
         const bool menu = state->menu.page != MENU_CLOSED;
-        const MiniBombersStatus previous = state->game.status;
+        const PicoBombersStatus previous = state->game.status;
         const uint16_t immunity=state->game.miner.invulnerable_ms;
         const bool restoring=a->syncing || a->request_sync;
         const unsigned chunk=a->chunk;
@@ -354,7 +354,7 @@ static AppResult update_view(void *memory, uint32_t elapsed_ms, bool iso)
             state->held_directions=0;
             return !restoring || chunk/5!=a->chunk/5 ? APP_RESULT_REDRAW : APP_RESULT_CONTINUE;
         }
-        if (state->game.status==MINI_BOMBERS_WON) checkpoint_win(state);
+        if (state->game.status==PICO_BOMBERS_WON) checkpoint_win(state);
         else state->saved_win=false;
         if (restoring) return APP_RESULT_REDRAW;
         if (!a->playing || a->shopping) state->held_directions=0;
@@ -375,17 +375,17 @@ static AppResult update_view(void *memory, uint32_t elapsed_ms, bool iso)
     }
     if (aiming && previous_aim!=state->aim) return APP_RESULT_REDRAW;
     if (state->menu.page || state->start_visible || state->shop_visible ||
-        state->game.status != MINI_BOMBERS_PLAYING)
+        state->game.status != PICO_BOMBERS_PLAYING)
         return APP_RESULT_CONTINUE;
-    bool changed = mini_bombers_game_update(&state->game, elapsed_ms);
+    bool changed = pico_bombers_game_update(&state->game, elapsed_ms);
     const unsigned frame = state->scenery_ms / 90;
     state->scenery_ms += elapsed_ms;
     changed |= frame != state->scenery_ms / 90;
-    changed |= mini_walk_collect(&state->game,x,y,iso,elapsed_ms,&state->arena.pickups);
+    changed |= pb_walk_collect(&state->game,x,y,iso,elapsed_ms,&state->arena.pickups);
     return changed ? APP_RESULT_REDRAW : APP_RESULT_CONTINUE;
 }
 
-static AppResult mini_bombers_update(void *memory, uint32_t elapsed_ms)
+static AppResult pico_bombers_update(void *memory, uint32_t elapsed_ms)
 {
     return update_view(memory, elapsed_ms, false);
 }
@@ -479,10 +479,10 @@ static unsigned scenery(int col, int row, int level)
 
 static DisplayColor soil_color(unsigned level, int grain, int light)
 {
-    static const uint8_t earth[MINI_REGIONS][3]={
+    static const uint8_t earth[PB_REGIONS][3]={
         {135,80,46},{86,108,86},{114,82,135},{154,110,66},{160,62,38}
     };
-    const uint8_t *c=earth[mini_region(level)];
+    const uint8_t *c=earth[pb_region(level)];
     return lit(c[0]+grain,c[1]+grain/2,c[2]+grain/3,light);
 }
 
@@ -575,10 +575,10 @@ static void diamond(DisplaySurface *s, int x, int y, int h, DisplayColor color);
 // Water blends across a 3x3 neighbourhood. Project each horizontal pair
 // of ISO pixels back onto the valley floor, then shade by bank proximity.
 // Texture coordinates belong to the world, so ripples cross tile boundaries.
-#if MINI_BOMBERS_POCKET && defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
+#if PICO_BOMBERS_POCKET && defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
 __attribute__((section(".time_critical.iso_water"),noinline))
 #endif
-static void water_surface(DisplaySurface *s, const MiniBombersGame *g,
+static void water_surface(DisplaySurface *s, const PicoBombersGame *g,
     int x, int y, int h, int col, int row, bool iso, unsigned frame)
 {
     int wet[9];
@@ -586,17 +586,17 @@ static void water_surface(DisplaySurface *s, const MiniBombersGame *g,
         for (int u=-1; u<=1; u++)
         {
             const int a=col+u, b=row+v;
-            const int sample=a<0 ? 0 : a>=MINI_BOMBERS_COLUMNS ? MINI_BOMBERS_COLUMNS-1 : a;
-            const int t=mini_bombers_visible_tile(g,sample,b<0 ? 0 : b>=MINI_BOMBERS_ROWS ? MINI_BOMBERS_ROWS-1 : b);
-            wet[4+3*v+u] = mini_bombers_deep_water(t) || t==MINI_BOMBERS_BRIDGE;
+            const int sample=a<0 ? 0 : a>=PICO_BOMBERS_COLUMNS ? PICO_BOMBERS_COLUMNS-1 : a;
+            const int t=pico_bombers_visible_tile(g,sample,b<0 ? 0 : b>=PICO_BOMBERS_ROWS ? PICO_BOMBERS_ROWS-1 : b);
+            wet[4+3*v+u] = pico_bombers_deep_water(t) || t==PICO_BOMBERS_BRIDGE;
         }
     static const int8_t swell[] = {0,1,2,3,3,3,2,1,0,-1,-2,-3,-3,-3,-2,-1};
     const int n=2*h, area=n*n;
     const int stride=iso ? 2 : 1;
     const int fx=col*n, fy=row*n;
-    const bool end=row<=0 || row>=MINI_BOMBERS_ROWS-1;
-    const int outward=end ? (row<=0 ? -1 : 1) : col<=0 ? -1 : col>=MINI_BOMBERS_COLUMNS-1 ? 1 : 0;
-    const bool lava=mini_region(g->level)==4 && (outward || g->tiles[row][col]!=MINI_BOMBERS_FALL_POOL);
+    const bool end=row<=0 || row>=PICO_BOMBERS_ROWS-1;
+    const int outward=end ? (row<=0 ? -1 : 1) : col<=0 ? -1 : col>=PICO_BOMBERS_COLUMNS-1 ? 1 : 0;
+    const bool lava=pb_region(g->level)==4 && (outward || g->tiles[row][col]!=PICO_BOMBERS_FALL_POOL);
     for (int j=-h; j<h; j++)
     {
         if ((unsigned)(y+j)>=s->height) continue;
@@ -632,7 +632,7 @@ static void water_surface(DisplaySurface *s, const MiniBombersGame *g,
             {
                 // In ISO the current continues another diamond beyond the
                 // map. In top-down the last cell reaches the LCD edge.
-                const bool beyond=col<0 || col>=MINI_BOMBERS_COLUMNS || row<0 || row>=MINI_BOMBERS_ROWS;
+                const bool beyond=col<0 || col>=PICO_BOMBERS_COLUMNS || row<0 || row>=PICO_BOMBERS_ROWS;
                 const int travel=h+(end ? v : u)*outward+(beyond ? n : 0);
                 const int length=iso ? 2*n : n;
                 int fade=(travel*10+warp)/length;
@@ -709,14 +709,14 @@ static void blend_cover(uint8_t *dst, const uint8_t *back, unsigned weight)
 
 // Soften only the exposed sides of a burn. Work in map coordinates so
 // adjacent tiles share one patch of soot in both projections.
-static void scorch_ground(DisplaySurface *s, const MiniBombersGame *g,
+static void scorch_ground(DisplaySurface *s, const PicoBombersGame *g,
     int col, int row, int x, int y, int h, bool iso, unsigned key, unsigned strength)
 {
     const uint16_t soot = __builtin_bswap16(RGB565(15,10,15));
-    const bool west = col && mini_bombers_scorch(g->tiles[row][col-1]);
-    const bool east = col+1<MINI_BOMBERS_COLUMNS && mini_bombers_scorch(g->tiles[row][col+1]);
-    const bool north = row && mini_bombers_scorch(g->tiles[row-1][col]);
-    const bool south = row+1<MINI_BOMBERS_ROWS && mini_bombers_scorch(g->tiles[row+1][col]);
+    const bool west = col && pico_bombers_scorch(g->tiles[row][col-1]);
+    const bool east = col+1<PICO_BOMBERS_COLUMNS && pico_bombers_scorch(g->tiles[row][col+1]);
+    const bool north = row && pico_bombers_scorch(g->tiles[row-1][col]);
+    const bool south = row+1<PICO_BOMBERS_ROWS && pico_bombers_scorch(g->tiles[row+1][col]);
     for (int j=-h; j<h; ++j)
     {
         if ((unsigned)(y+j)>=s->height) continue;
@@ -813,7 +813,7 @@ static void cave_detail(DisplaySurface *s, int x, int y, int h, int tile,
     unsigned key, int light, bool iso, unsigned frame)
 {
     const int k=h>=10 ? 2 : 1;
-    if (tile==MINI_BOMBERS_HIDDEN_EXIT)
+    if (tile==PICO_BOMBERS_HIDDEN_EXIT)
     {
         // Two weathered ladder rungs peeking through a narrow break in
         // the soil. Keep the bright green outline for the survey or dig.
@@ -831,7 +831,7 @@ static void cave_detail(DisplaySurface *s, int x, int y, int h, int tile,
             display_fill_rectangle(s,left+1,top,half-1,1,worn);
         }
     }
-    else if (mini_bombers_mud(tile))
+    else if (pico_bombers_mud(tile))
     {
         for (int i=-h/2; i<=h/2; ++i)
         {
@@ -840,7 +840,7 @@ static void cave_detail(DisplaySurface *s, int x, int y, int h, int tile,
             display_fill_rectangle(s,x-w+dx,y+i,2*w,1,
                 (key&1) ? RGB565(40,71,55) : RGB565(39,77,63));
         }
-        if (tile == MINI_BOMBERS_BURNT_MARSH) return;
+        if (tile == PICO_BOMBERS_BURNT_MARSH) return;
         for (int i=0; i<2+(int)(key%4); i++)
         {
             const unsigned bits=key>>(5*i);
@@ -852,7 +852,7 @@ static void cave_detail(DisplaySurface *s, int x, int y, int h, int tile,
             if ((bits&3)==1) display_fill_rectangle(s,u,v-len,k,k,RGB565(188,143,72));
         }
     }
-    else if (tile == MINI_BOMBERS_FUNGUS)
+    else if (tile == PICO_BOMBERS_FUNGUS)
     {
         const int phase=(frame+key)&31;
         const int pulse=phase<16 ? phase : 31-phase;
@@ -880,7 +880,7 @@ static void cave_detail(DisplaySurface *s, int x, int y, int h, int tile,
         }
         if ((key&3)==0) display_fill_rectangle(s,x+h/2,y-h-(int)((key+frame/2)%h),k,k,RGB565(142,255,218));
     }
-    else if (tile == MINI_BOMBERS_RELIC)
+    else if (tile == PICO_BOMBERS_RELIC)
     {
         display_fill_rectangle(s,x-4*k,y-4*k,8*k,6*k,RGB565(71,38,19));
         display_fill_rectangle(s,x-3*k,y-5*k,6*k,6*k,RGB565(178,88,24));
@@ -912,18 +912,18 @@ static void cave_wall(DisplaySurface *s, int x, int y, int h, unsigned key)
 
 static const int track_dirs[][2] = {{0,-1},{0,1},{-1,0},{1,0}};
 
-static void track_ends(const MiniBombersGame *g, int col, int row, int ends[2])
+static void track_ends(const PicoBombersGame *g, int col, int row, int ends[2])
 {
     int count=0;
     for (int d=0; d<4 && count<2; d++)
     {
-        const int tile=mini_bombers_terrain(g->tiles[row+track_dirs[d][1]][col+track_dirs[d][0]]);
-        if (tile==MINI_BOMBERS_TARMAC || tile==MINI_BOMBERS_BRIDGE) ends[count++]=d;
+        const int tile=pico_bombers_terrain(g->tiles[row+track_dirs[d][1]][col+track_dirs[d][0]]);
+        if (tile==PICO_BOMBERS_TARMAC || tile==PICO_BOMBERS_BRIDGE) ends[count++]=d;
     }
     if (count==1) ends[1]=ends[0]^1;
 }
 
-static void draw_track(DisplaySurface *s, const MiniBombersGame *g,
+static void draw_track(DisplaySurface *s, const PicoBombersGame *g,
     int x, int y, int h, int col, int row, int light, unsigned key)
 {
     int ends[2]={0,1};
@@ -947,9 +947,9 @@ static void draw_track(DisplaySurface *s, const MiniBombersGame *g,
 }
 
 static void pool(DisplaySurface *s, int x, int y, int h, bool iso,
-    MiniBombersTile tile, unsigned phase, int drop)
+    PicoBombersTile tile, unsigned phase, int drop)
 {
-    const bool small = tile == MINI_BOMBERS_PUDDLE;
+    const bool small = tile == PICO_BOMBERS_PUDDLE;
     const int r = small ? h*2/3 : h;
     if (small)
     {
@@ -992,69 +992,69 @@ static void pool(DisplaySurface *s, int x, int y, int h, bool iso,
 // Rebuild from the local snapshot: opening a door is shared, seeing in is not.
 typedef struct
 {
-    const MiniBombersGame *game;
-    uint8_t roof[MINI_BOMBERS_ROWS];
+    const PicoBombersGame *game;
+    uint8_t roof[PICO_BOMBERS_ROWS];
     int inside_col, inside_row;
 } MineView;
 
-static void prepare_view(MineView *view, const MiniBombersGame *g)
+static void prepare_view(MineView *view, const PicoBombersGame *g)
 {
     *view=(MineView){.game=g};
-    for (int row=MINI_BOMBERS_CAVE_DEPTH; row+1<MINI_BOMBERS_ROWS; row++)
+    for (int row=PICO_BOMBERS_CAVE_DEPTH; row+1<PICO_BOMBERS_ROWS; row++)
     {
-        const uint8_t *pool=memchr(g->tiles[row+1],MINI_BOMBERS_FALL_POOL,MINI_BOMBERS_COLUMNS);
+        const uint8_t *pool=memchr(g->tiles[row+1],PICO_BOMBERS_FALL_POOL,PICO_BOMBERS_COLUMNS);
         if (!pool) continue;
         const int col=(int)(pool-g->tiles[row+1]);
-        if (!col || g->tiles[row][col-1]!=MINI_BOMBERS_FLOOR ||
-            g->tiles[row-1][col]==MINI_BOMBERS_SEALED) continue;
+        if (!col || g->tiles[row][col-1]!=PICO_BOMBERS_FLOOR ||
+            g->tiles[row-1][col]==PICO_BOMBERS_SEALED) continue;
         const int dx=g->miner.player_x-col, dy=row-g->miner.player_y;
         if ((dx==-1 && dy==0) ||
-            (abs(dx)<=MINI_BOMBERS_CAVE_HALF_WIDTH && dy>0 && dy<=MINI_BOMBERS_CAVE_DEPTH))
+            (abs(dx)<=PICO_BOMBERS_CAVE_HALF_WIDTH && dy>0 && dy<=PICO_BOMBERS_CAVE_DEPTH))
         {
             view->inside_col=col;
             view->inside_row=row;
         }
         else
-            memset(view->roof+row-MINI_BOMBERS_CAVE_DEPTH,col,MINI_BOMBERS_CAVE_DEPTH);
+            memset(view->roof+row-PICO_BOMBERS_CAVE_DEPTH,col,PICO_BOMBERS_CAVE_DEPTH);
     }
 }
 
 static bool under_roof(const MineView *view, int col, int row)
 {
-    if ((unsigned)row>=MINI_BOMBERS_ROWS) return false;
+    if ((unsigned)row>=PICO_BOMBERS_ROWS) return false;
     const int center=view->roof[row];
-    return center && abs(col-center)<=MINI_BOMBERS_CAVE_HALF_WIDTH;
+    return center && abs(col-center)<=PICO_BOMBERS_CAVE_HALF_WIDTH;
 }
 
-static MiniBombersTile view_tile(const MineView *view, int col, int row)
+static PicoBombersTile view_tile(const MineView *view, int col, int row)
 {
-    const MiniBombersGame *g=view->game;
-    if (col==g->exit_x && row==g->exit_y && g->tiles[row][col]==MINI_BOMBERS_HIDDEN_EXIT &&
-        mini_exit_hint(g)>=3) return MINI_BOMBERS_OPEN_EXIT;
-    return under_roof(view,col,row) ? MINI_BOMBERS_SEALED :
-        mini_bombers_visible_tile(view->game,col,row);
+    const PicoBombersGame *g=view->game;
+    if (col==g->exit_x && row==g->exit_y && g->tiles[row][col]==PICO_BOMBERS_HIDDEN_EXIT &&
+        pb_exit_hint(g)>=3) return PICO_BOMBERS_OPEN_EXIT;
+    return under_roof(view,col,row) ? PICO_BOMBERS_SEALED :
+        pico_bombers_visible_tile(view->game,col,row);
 }
 
 static bool cave_ceiling(const MineView *view, int col, int row)
 {
-    return view->inside_col && abs(col-view->inside_col)<=MINI_BOMBERS_CAVE_HALF_WIDTH &&
-        row<view->inside_row && row>=view->inside_row-MINI_BOMBERS_CAVE_DEPTH;
+    return view->inside_col && abs(col-view->inside_col)<=PICO_BOMBERS_CAVE_HALF_WIDTH &&
+        row<view->inside_row && row>=view->inside_row-PICO_BOMBERS_CAVE_DEPTH;
 }
 
 static bool cave_front(const MineView *view, int col, int row)
 {
     if (!view->inside_col) return false;
-    const int side=MINI_BOMBERS_CAVE_HALF_WIDTH+1;
+    const int side=PICO_BOMBERS_CAVE_HALF_WIDTH+1;
     const int dx=col-view->inside_col, dy=view->inside_row-row;
     return (!dy && dx>=0 && dx<=side) ||
-        (dx==side && dy>0 && dy<=MINI_BOMBERS_CAVE_DEPTH);
+        (dx==side && dy>0 && dy<=PICO_BOMBERS_CAVE_DEPTH);
 }
 
 static bool rock_at(const MineView *view, int col, int row)
 {
-    if ((unsigned)col>=MINI_BOMBERS_COLUMNS || (unsigned)row>=MINI_BOMBERS_ROWS) return false;
+    if ((unsigned)col>=PICO_BOMBERS_COLUMNS || (unsigned)row>=PICO_BOMBERS_ROWS) return false;
     const int t=view_tile(view,col,row);
-    return t==MINI_BOMBERS_ROCK || t==MINI_BOMBERS_SEALED;
+    return t==PICO_BOMBERS_ROCK || t==PICO_BOMBERS_SEALED;
 }
 
 // Masonry belongs to old haul routes, the entrance and waterfall galleries.
@@ -1062,20 +1062,20 @@ static bool rock_at(const MineView *view, int col, int row)
 // bits correspond to the exposed south and east faces in the ISO projection.
 static unsigned workings(const MineView *view, int col, int row)
 {
-    const MiniBombersGame *g=view->game;
+    const PicoBombersGame *g=view->game;
     unsigned faces=0;
-    if (row+1<MINI_BOMBERS_ROWS && !rock_at(view,col,row+1)) faces |= 1;
-    if (col+1<MINI_BOMBERS_COLUMNS && !rock_at(view,col+1,row)) faces |= 2;
+    if (row+1<PICO_BOMBERS_ROWS && !rock_at(view,col,row+1)) faces |= 1;
+    if (col+1<PICO_BOMBERS_COLUMNS && !rock_at(view,col+1,row)) faces |= 2;
     if (!faces) return 0;
-    if (abs(col-g->spawn_x)+abs(row-g->spawn_y)<=6 || mini_region(g->level)==3) return faces;
+    if (abs(col-g->spawn_x)+abs(row-g->spawn_y)<=6 || pb_region(g->level)==3) return faces;
     const int first=col>5 ? col-5 : 1;
-    const int last=col+5<MINI_BOMBERS_COLUMNS-1 ? col+5 : MINI_BOMBERS_COLUMNS-2;
+    const int last=col+5<PICO_BOMBERS_COLUMNS-1 ? col+5 : PICO_BOMBERS_COLUMNS-2;
     for (int i=first; i<=last; i++)
     {
-        const int t=mini_bombers_terrain(g->tiles[row][i]);
-        if (t==MINI_BOMBERS_BRIDGE || t==MINI_BOMBERS_TARMAC) return faces;
-        if (row+1<MINI_BOMBERS_ROWS && abs(col-i)<=2 &&
-            g->tiles[row+1][i]==MINI_BOMBERS_FALL_POOL) return faces;
+        const int t=pico_bombers_terrain(g->tiles[row][i]);
+        if (t==PICO_BOMBERS_BRIDGE || t==PICO_BOMBERS_TARMAC) return faces;
+        if (row+1<PICO_BOMBERS_ROWS && abs(col-i)<=2 &&
+            g->tiles[row+1][i]==PICO_BOMBERS_FALL_POOL) return faces;
     }
     return 0;
 }
@@ -1084,11 +1084,11 @@ static unsigned workings(const MineView *view, int col, int row)
 // require a worked, dry face.
 static unsigned lamp_face(const MineView *view, int col, int row, unsigned key)
 {
-    const MiniBombersGame *g=view->game;
+    const PicoBombersGame *g=view->game;
     if (((col+row)&1) || key%3!=0) return 0;
     unsigned faces=workings(view,col,row);
-    if ((faces&1) && (mini_bombers_deep_water(g->tiles[row+1][col]) || (key&3)==0)) faces &= ~1u;
-    if ((faces&2) && (mini_bombers_deep_water(g->tiles[row][col+1]) || ((key>>9)&3)==0)) faces &= ~2u;
+    if ((faces&1) && (pico_bombers_deep_water(g->tiles[row+1][col]) || (key&3)==0)) faces &= ~1u;
+    if ((faces&2) && (pico_bombers_deep_water(g->tiles[row][col+1]) || ((key>>9)&3)==0)) faces &= ~2u;
     return faces==3 ? 1u+((key>>8)&1) : faces;
 }
 
@@ -1120,11 +1120,11 @@ static void overhead_wall(DisplaySurface *s, int x, int y, int size, unsigned fa
     if ((key&3)==0) display_fill_rectangle(s,x+size-3,y+size-3,3,3,RGB565(111,63,29));
 }
 
-static bool soil_at(const MiniBombersGame *g,int x,int y)
+static bool soil_at(const PicoBombersGame *g,int x,int y)
 {
-    if (!mini_bombers_game_is_revealed(g,x,y)) return false;
+    if (!pico_bombers_game_is_revealed(g,x,y)) return false;
     const int t=g->tiles[y][x];
-    return t==MINI_BOMBERS_DIRT || t==MINI_BOMBERS_HIDDEN_EXIT || t==MINI_BOMBERS_CRACK;
+    return t==PICO_BOMBERS_DIRT || t==PICO_BOMBERS_HIDDEN_EXIT || t==PICO_BOMBERS_CRACK;
 }
 
 // Shared with the start screen so the legend matches the actual exit.
@@ -1174,19 +1174,19 @@ static void draw_cart(DisplaySurface *s,int x,int y,int r)
     display_fill_rectangle(s,x-r/2,y-r+1,r,1,RGB565(244,204,107));
 }
 
-static void encounter_tile(DisplaySurface *s,const MiniBombersGame *g,int x,int y,
+static void encounter_tile(DisplaySurface *s,const PicoBombersGame *g,int x,int y,
     int h,int col,int row,bool iso,unsigned frame)
 {
-    if (g->tiles[row][col]==MINI_FEATURE)
+    if (g->tiles[row][col]==PB_FEATURE)
     {
-        const unsigned region=mini_region(g->level);
+        const unsigned region=pb_region(g->level);
         const int r=h<5 ? 3 : h*2/3;
         if (!region)
         {
             draw_cart(s,x,y,r);
         }
         else if (region==1)
-            pool(s,x,y,h,iso,MINI_BOMBERS_PUDDLE,frame,0);
+            pool(s,x,y,h,iso,PICO_BOMBERS_PUDDLE,frame,0);
         else if (region==2)
         {
             for (int j=-r;j<=r;j++)
@@ -1199,7 +1199,7 @@ static void encounter_tile(DisplaySurface *s,const MiniBombersGame *g,int x,int 
         }
         else
         {
-            const unsigned phase=mini_trap_phase(g,col,row);
+            const unsigned phase=pb_trap_phase(g,col,row);
             const DisplayColor c=phase==2 ? RGB565(255,65,21) : phase ?
                 RGB565(255,180,45) : RGB565(132,111,97);
             display_fill_rectangle(s,x-r,y-1,2*r+1,3,RGB565(35,19,18));
@@ -1212,7 +1212,7 @@ static void encounter_tile(DisplaySurface *s,const MiniBombersGame *g,int x,int 
             }
         }
     }
-    if (g->warning_ms && mini_danger(g,col,row))
+    if (g->warning_ms && pb_danger(g,col,row))
     {
         const DisplayColor c=g->warning_ms<400 ? RGB565(255,56,31) : RGB565(255,185,69);
         const int r=h*2/3;
@@ -1228,31 +1228,31 @@ static void encounter_tile(DisplaySurface *s,const MiniBombersGame *g,int x,int 
 static void draw_tile(
     DisplaySurface *surface,
     const MineView *view,
-    MiniBombersTile tile,
+    PicoBombersTile tile,
     int x,
     int y,
     int size, int col, int row, int level, unsigned frame)
 {
-    const MiniBombersGame *g=view->game;
+    const PicoBombersGame *g=view->game;
     const unsigned key = scenery(col,row,level);
     const DisplayColor floor = RGB565(34, 29, 31);
     display_fill_rectangle(surface, x, y, size, size, floor);
-    if (mini_bombers_deep_water(tile) || tile==MINI_BOMBERS_BRIDGE || tile==MINI_BOMBERS_PUDDLE)
+    if (pico_bombers_deep_water(tile) || tile==PICO_BOMBERS_BRIDGE || tile==PICO_BOMBERS_PUDDLE)
     {
         const int h=size/2;
-        if (tile != MINI_BOMBERS_PUDDLE) water_surface(surface,g,x+h,y+h,h,col,row,false,frame);
-        if (tile == MINI_BOMBERS_BRIDGE) bridge_deck(surface,x+h,y+h,h,180,false,mini_mission(level)->vertical);
-        if (tile == MINI_BOMBERS_PUDDLE || tile == MINI_BOMBERS_FALL_POOL)
+        if (tile != PICO_BOMBERS_PUDDLE) water_surface(surface,g,x+h,y+h,h,col,row,false,frame);
+        if (tile == PICO_BOMBERS_BRIDGE) bridge_deck(surface,x+h,y+h,h,180,false,pb_mission(level)->vertical);
+        if (tile == PICO_BOMBERS_PUDDLE || tile == PICO_BOMBERS_FALL_POOL)
             pool(surface,x+h,y+h,h,false,tile,frame+key,
-                tile==MINI_BOMBERS_FALL_POOL && mini_bombers_game_is_revealed(g,col,row-1) ? size : 0);
+                tile==PICO_BOMBERS_FALL_POOL && pico_bombers_game_is_revealed(g,col,row-1) ? size : 0);
         return;
     }
-    if (tile==MINI_BOMBERS_SEALED) tile=MINI_BOMBERS_ROCK;
-    if (tile == MINI_BOMBERS_TARMAC)
+    if (tile==PICO_BOMBERS_SEALED) tile=PICO_BOMBERS_ROCK;
+    if (tile == PICO_BOMBERS_TARMAC)
     {
         draw_track(surface,g,x+size/2,y+size/2,size/2,col,row,180,key);
     }
-    if (tile == MINI_BOMBERS_ROCK)
+    if (tile == PICO_BOMBERS_ROCK)
     {
         const unsigned vein=scenery(col/5,row/4,level);
         const bool west=rock_at(view,col-1,row), east=rock_at(view,col+1,row);
@@ -1273,8 +1273,8 @@ static void draw_tile(
         const unsigned lamp=lamp_face(view,col,row,key);
         if (lamp) wall_lamp(surface,x+(lamp==2 ? size-3 : size/2),y+size-3,1,frame+key);
     }
-    else if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_CRACK ||
-             tile == MINI_BOMBERS_HIDDEN_EXIT)
+    else if (tile == PICO_BOMBERS_DIRT || tile == PICO_BOMBERS_CRACK ||
+             tile == PICO_BOMBERS_HIDDEN_EXIT)
     {
         const bool west=soil_at(g,col-1,row), east=soil_at(g,col+1,row);
         const bool north=soil_at(g,col,row-1), south=soil_at(g,col,row+1);
@@ -1295,30 +1295,30 @@ static void draw_tile(
                 (bits&4) ? RGB565(148,95,52) : RGB565(76,49,38));
         }
     }
-    if (mini_bombers_cave_door(g,col,row,tile))
-        draw_portal(surface,x+size/2,y+size,size/2,false,tile==MINI_BOMBERS_CRACK);
-    else if (tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT ||
-        tile == MINI_BOMBERS_FLOOR || mini_bombers_mud(tile) ||
-        tile == MINI_BOMBERS_FUNGUS || tile == MINI_BOMBERS_RELIC)
+    if (pico_bombers_cave_door(g,col,row,tile))
+        draw_portal(surface,x+size/2,y+size,size/2,false,tile==PICO_BOMBERS_CRACK);
+    else if (tile == PICO_BOMBERS_DIRT || tile == PICO_BOMBERS_HIDDEN_EXIT ||
+        tile == PICO_BOMBERS_FLOOR || pico_bombers_mud(tile) ||
+        tile == PICO_BOMBERS_FUNGUS || tile == PICO_BOMBERS_RELIC)
         cave_detail(surface,x+size/2,y+size/2,size/2,tile,key,170,false,frame);
-    else if (tile == MINI_BOMBERS_TREASURE)
+    else if (tile == PICO_BOMBERS_TREASURE)
     {
         draw_crystals(surface, x+size/2, y+size, size, key);
     }
-    else if (tile == MINI_BOMBERS_OPEN_EXIT)
+    else if (tile == PICO_BOMBERS_OPEN_EXIT)
     {
         draw_exit(surface,x+size/2,y+size/2,size/2,false,g->boss_hp!=0);
     }
-    const unsigned ash = mini_bombers_scorch(g->tiles[row][col]);
-    if (ash && tile != MINI_BOMBERS_ROCK)
+    const unsigned ash = pico_bombers_scorch(g->tiles[row][col]);
+    if (ash && tile != PICO_BOMBERS_ROCK)
         scorch_ground(surface,g,col,row,x+size/2,y+size/2,size/2,false,key,ash);
-    if (tile == MINI_BOMBERS_CAMPFIRE || tile == MINI_BOMBERS_CHARRED_LOGS)
-        campfire(surface,x+size/2,y+size/2,size/2,frame+key,tile==MINI_BOMBERS_CHARRED_LOGS);
+    if (tile == PICO_BOMBERS_CAMPFIRE || tile == PICO_BOMBERS_CHARRED_LOGS)
+        campfire(surface,x+size/2,y+size/2,size/2,frame+key,tile==PICO_BOMBERS_CHARRED_LOGS);
 }
 
 static void draw_bomb(
     DisplaySurface *surface,
-    const MiniBombersBomb *bomb,
+    const PicoBombersBomb *bomb,
     int x,
     int y,
     int tile_size)
@@ -1362,13 +1362,13 @@ static void draw_bomb(
 
 // Draw after actors and cliff blending. Keep a bright outline even
 // between pulses, and put the warning beside the miner at the top edge.
-static void bomb_warning(DisplaySurface *s, const MiniBombersGame *g,
-    const MiniBombersMiner *m, int cx, int head, int hud)
+static void bomb_warning(DisplaySurface *s, const PicoBombersGame *g,
+    const PicoBombersMiner *m, int cx, int head, int hud)
 {
     if (cx < 0 || cx >= s->width || head > s->height || head < hud-32) return;
-    for (int i=0; i<MINI_BOMBERS_MAX_BOMBS; i++)
+    for (int i=0; i<PICO_BOMBERS_MAX_BOMBS; i++)
     {
-        const MiniBombersBomb *b = &g->bombs[i];
+        const PicoBombersBomb *b = &g->bombs[i];
         if (!b->active || b->x != m->player_x || b->y != m->player_y) continue;
         const int k = s->height >= 300 ? 2 : 1;
         int y = head-12*k;
@@ -1411,7 +1411,7 @@ static void draw_flame(
     }
 }
 
-static void draw_pickaxe(DisplaySurface *s, const MiniBombersMiner *g,
+static void draw_pickaxe(DisplaySurface *s, const PicoBombersMiner *g,
     int cx, int cy, int size)
 {
     if (!g->dig_ms) return;
@@ -1458,7 +1458,7 @@ static void draw_miner(
     int x,
     int y,
     int size,
-    MiniBombersDirection facing,
+    PicoBombersDirection facing,
     int tilt,
     uint8_t step,
     bool invulnerable)
@@ -1479,10 +1479,10 @@ static void draw_miner(
 } while (0)
 
     MINER_RECT(2, 10, 8, 1, RGB565(17, 18, 22));
-    if (facing == MINI_BOMBERS_DIRECTION_LEFT ||
-        facing == MINI_BOMBERS_DIRECTION_RIGHT)
+    if (facing == PICO_BOMBERS_DIRECTION_LEFT ||
+        facing == PICO_BOMBERS_DIRECTION_RIGHT)
     {
-        const bool right = facing == MINI_BOMBERS_DIRECTION_RIGHT;
+        const bool right = facing == PICO_BOMBERS_DIRECTION_RIGHT;
         const int head_x = right ? 6 : 2;
         y += tilt * (size >= 12 ? 1 : 0);
         const int body_x = right ? 4 : 3;
@@ -1500,7 +1500,7 @@ static void draw_miner(
     }
     else
     {
-        const bool up = facing == MINI_BOMBERS_DIRECTION_UP;
+        const bool up = facing == PICO_BOMBERS_DIRECTION_UP;
         MINER_RECT(3, 5, 6, 5, shirt);
         MINER_RECT(1, 5 + swing, 2, 4, skin);
         MINER_RECT(9, 5 + (1 - swing), 2, 4, skin);
@@ -1527,16 +1527,16 @@ static void draw_enemy(
     DisplaySurface *surface,
     int x,
     int y,
-    int size, const MiniBombersEnemy *enemy, unsigned phase, const MiniBombersGame *g)
+    int size, const PicoBombersEnemy *enemy, unsigned phase, const PicoBombersGame *g)
 {
     // Transparent, outline, shadow, body, highlight, eyes.
-    static const DisplayColor colors[MINI_ENEMY_KINDS][6] = {
+    static const DisplayColor colors[PB_ENEMY_KINDS][6] = {
         {0,0x1082,0x6844,0xc166,0xfbec,0xffed},
         {0,0x1083,0x49b0,0x8b39,0xcdff,0xff20},
         {0,0x08c3,0x1b47,0x4d68,0xb7ec,0xfffc},
         {0,0x18a3,0x7102,0xd365,0xff07,0xffff},
     };
-    static const char sprites[MINI_ENEMY_KINDS][2][8][9] = {
+    static const char sprites[PB_ENEMY_KINDS][2][8][9] = {
         {
             {"02011020","10344301","02333220","11222211",
              "02355320","20122102","10200201","01000010"},
@@ -1568,10 +1568,10 @@ static void draw_enemy(
         if (g->boss_stun_ms) phase=0;
     }
     const int kind = enemy->kind;
-    const int pose = (phase / (kind == MINI_BAT ? 1 : 2)) & 1;
+    const int pose = (phase / (kind == PB_BAT ? 1 : 2)) & 1;
     display_fill_rectangle(surface,x+size/6,y+size-size/6,2*size/3,size/6,RGB565(16,12,22));
-    if (kind == MINI_BAT) y -= size/4 + pose*size/8;
-    if (kind == MINI_SLIME && pose) y -= size/8;
+    if (kind == PB_BAT) y -= size/4 + pose*size/8;
+    if (kind == PB_SLIME && pose) y -= size/8;
     for (int j = 0; j < 8; j++)
         for (int i = 0; i < 8; i++)
         {
@@ -1682,7 +1682,7 @@ static void draw_help(DisplaySurface *surface, bool iso, bool in_mine, int page)
         surface,
         large ? 24 : 8,
         large ? 16 : 7,
-        iso ? "MINI BOMBERS ISO" : "MINI BOMBERS - HOW TO PLAY",
+        iso ? "PICO BOMBERS ISO" : "PICO BOMBERS - HOW TO PLAY",
         large ? DISPLAY_FONT_LARGE : DISPLAY_FONT_SMALL,
         heading,
         background);
@@ -1725,7 +1725,7 @@ static void draw_help(DisplaySurface *surface, bool iso, bool in_mine, int page)
         background);
 }
 
-static void mission_text(char *line, size_t size, const MiniBombersGame *g, bool iso, bool pocket)
+static void mission_text(char *line, size_t size, const PicoBombersGame *g, bool iso, bool pocket)
 {
     if (g->miner.down_ms || g->partner.down_ms)
     {
@@ -1734,25 +1734,25 @@ static void mission_text(char *line, size_t size, const MiniBombersGame *g, bool
         return;
     }
     if (g->miner.web_ms) { snprintf(line,size,"Caught in web!"); return; }
-    if (g->warning_ms && mini_danger(g,g->miner.player_x,g->miner.player_y))
+    if (g->warning_ms && pb_danger(g,g->miner.player_x,g->miner.player_y))
     {
-        snprintf(line,size,"Dodge! %s",mini_boss_name(g->level));
+        snprintf(line,size,"Dodge! %s",pb_boss_name(g->level));
         return;
     }
-    const unsigned left=mini_remaining(g);
+    const unsigned left=pb_remaining(g);
     if (left)
     {
-        switch (mini_mission(g->level)->objective)
+        switch (pb_mission(g->level)->objective)
         {
             case GATHER_GEMS: snprintf(line,size,"Need %u more gem%s",left,left==1 ? "" : "s"); break;
             case HUNT: snprintf(line,size,"Defeat %u more foe%s",left,left==1 ? "" : "s"); break;
             case FIND_RELIC: snprintf(line,size,"Open %u cave chest%s",left,left==1 ? "" : "s"); break;
-            default: snprintf(line,size,"%s HP %u",mini_boss_name(g->level),left); break;
+            default: snprintf(line,size,"%s HP %u",pb_boss_name(g->level),left); break;
         }
         return;
     }
-    const unsigned hint=mini_exit_hint(g);
-    if (mini_at_exit(g)) snprintf(line,size,"%s to leave mine",pocket ? "A" : "BTN1");
+    const unsigned hint=pb_exit_hint(g);
+    if (pb_at_exit(g)) snprintf(line,size,"%s to leave mine",pocket ? "A" : "BTN1");
     else if (!hint) snprintf(line,size,"Gems hint at exit");
     else
     {
@@ -1764,14 +1764,14 @@ static void mission_text(char *line, size_t size, const MiniBombersGame *g, bool
     }
 }
 
-static DisplayColor miner_color(const MiniBombersMiner *miner)
+static DisplayColor miner_color(const PicoBombersMiner *miner)
 {
     return miner->id ? RGB565(50,212,255) : RGB565(255,73,53);
 }
 
 // Intersect the ray from the local miner to the ally with the inset playfield.
 // The top-down camera stops at map edges, so its centre is not always the miner.
-static void draw_ally_pointer(DisplaySurface *s, int hud, const MiniBombersMiner *ally,
+static void draw_ally_pointer(DisplaySurface *s, int hud, const PicoBombersMiner *ally,
     int x, int y, int target_x, int target_y)
 {
     if (target_x >= 0 && target_x < s->width && target_y >= hud && target_y < s->height)
@@ -1826,13 +1826,13 @@ static int camera_axis(int position, int size, int cells, int extent)
 static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
     int hud_height, int tile_size, int player_x_fp, int player_y_fp, unsigned frame, WaitForRows wait_rows)
 {
-    const MiniBombersGame *game=view->game;
+    const PicoBombersGame *game=view->game;
     unsigned heat = 0;
     const int player_world_x = player_x_fp * tile_size / 256;
     const int player_world_y = player_y_fp * tile_size / 256;
     const int viewport_height = surface->height - hud_height;
-    const int camera_pixel_x = camera_axis(player_world_x,tile_size,MINI_BOMBERS_COLUMNS,surface->width);
-    const int camera_pixel_y = camera_axis(player_world_y,tile_size,MINI_BOMBERS_ROWS,viewport_height);
+    const int camera_pixel_x = camera_axis(player_world_x,tile_size,PICO_BOMBERS_COLUMNS,surface->width);
+    const int camera_pixel_y = camera_axis(player_world_y,tile_size,PICO_BOMBERS_ROWS,viewport_height);
 
     const int first_column = camera_pixel_x / tile_size;
     const int first_row = camera_pixel_y / tile_size;
@@ -1840,9 +1840,9 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
         tile_size;
     int last_row = (camera_pixel_y + viewport_height + tile_size - 1) /
         tile_size;
-    if (last_column > MINI_BOMBERS_COLUMNS)
-        last_column = MINI_BOMBERS_COLUMNS;
-    if (last_row > MINI_BOMBERS_ROWS) last_row = MINI_BOMBERS_ROWS;
+    if (last_column > PICO_BOMBERS_COLUMNS)
+        last_column = PICO_BOMBERS_COLUMNS;
+    if (last_row > PICO_BOMBERS_ROWS) last_row = PICO_BOMBERS_ROWS;
 
     // Every visible cell paints its own background. The HUD covers the rest.
     // Wait through the small decorative overhang below each row.
@@ -1854,7 +1854,7 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
         for (int map_x = first_column; map_x < last_column; map_x++)
         {
             const int screen_x = map_x * tile_size - camera_pixel_x;
-            if (mini_bombers_game_is_revealed(game, map_x, map_y))
+            if (pico_bombers_game_is_revealed(game, map_x, map_y))
             {
                 draw_tile(
                     surface,
@@ -1878,9 +1878,9 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
     }
 
     if (wait_rows) wait_rows(surface->height);
-    for (size_t i = 0; i < MINI_BOMBERS_MAX_BOMBS; i++)
+    for (size_t i = 0; i < PICO_BOMBERS_MAX_BOMBS; i++)
     {
-        const MiniBombersBomb *bomb = &game->bombs[i];
+        const PicoBombersBomb *bomb = &game->bombs[i];
         const int screen_x = bomb->x * tile_size - camera_pixel_x;
         const int screen_y = hud_height +
             bomb->y * tile_size - camera_pixel_y;
@@ -1898,8 +1898,8 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
     }
     for (unsigned i=0; i<game->flame_count; i++)
     {
-        const MiniBombersFlame f = game->flames[i];
-        const int x = f.cell % MINI_BOMBERS_COLUMNS, y = f.cell / MINI_BOMBERS_COLUMNS;
+        const PicoBombersFlame f = game->flames[i];
+        const int x = f.cell % PICO_BOMBERS_COLUMNS, y = f.cell / PICO_BOMBERS_COLUMNS;
         if (f.ticks && !under_roof(view,x,y) && x >= first_column && x < last_column && y >= first_row && y < last_row)
         {
             if (f.ticks > heat) heat = f.ticks;
@@ -1907,18 +1907,18 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
                 tile_size,frame+x*3+y);
         }
     }
-    for (size_t i = 0; i < MINI_BOMBERS_MAX_ENEMIES; i++)
+    for (size_t i = 0; i < PICO_BOMBERS_MAX_ENEMIES; i++)
     {
         if (game->enemies[i].alive)
         {
-            const MiniBombersEnemy *enemy = &game->enemies[i];
+            const PicoBombersEnemy *enemy = &game->enemies[i];
             if (under_roof(view,enemy->x,enemy->y)) continue;
-            const int left = mini_bombers_step_left(game);
+            const int left = pico_bombers_step_left(game);
             const int screen_x = enemy->x * tile_size - camera_pixel_x -
                 enemy->dx*tile_size*left/256;
             const int screen_y = hud_height +
                 enemy->y * tile_size - camera_pixel_y - enemy->dy*tile_size*left/256;
-            if (mini_bombers_game_is_revealed(
+            if (pico_bombers_game_is_revealed(
                     game, enemy->x, enemy->y) &&
                 screen_x > -tile_size && screen_y > hud_height - tile_size &&
                 screen_x < surface->width && screen_y < surface->height)
@@ -1933,7 +1933,7 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
     }
     for (int i=game->coop; i>=0; i--)
     {
-        const MiniBombersMiner *m = i ? &game->partner : &game->miner;
+        const PicoBombersMiner *m = i ? &game->partner : &game->miner;
         const int x = (m->player_x*256+m->offset_x)*tile_size/256-camera_pixel_x;
         const int y = hud_height+(m->player_y*256+m->offset_y)*tile_size/256-camera_pixel_y;
         if (i && under_roof(view,m->player_x,m->player_y)) continue;
@@ -1947,7 +1947,7 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
     }
     for (int i=game->coop; i>=0; i--)
     {
-        const MiniBombersMiner *m = i ? &game->partner : &game->miner;
+        const PicoBombersMiner *m = i ? &game->partner : &game->miner;
         const int x = (m->player_x*256+m->offset_x)*tile_size/256-camera_pixel_x;
         const int y = hud_height+(m->player_y*256+m->offset_y)*tile_size/256-camera_pixel_y;
         if (i) draw_ally_pointer(surface,hud_height,m,
@@ -1996,10 +1996,10 @@ static struct { ChipPattern pattern[CHIP_SLOTS]; } terrain;
 // meander level, including the three-cell lake expansion.
 static int terrace(int col, int row, int h, unsigned level)
 {
-    const MiniMission *m=mini_mission(level);
+    const PicoBombersMission *m=pb_mission(level);
     const int a=(col+2)%12, b=(row+4)%16;
     int elevation=((a<6 ? a : 12-a)+(b<8 ? b : 16-b))*h/4;
-    const int width=m->vertical ? MINI_BOMBERS_COLUMNS : MINI_BOMBERS_ROWS;
+    const int width=m->vertical ? PICO_BOMBERS_COLUMNS : PICO_BOMBERS_ROWS;
     const int cross=m->vertical ? col : row;
     for (int i=1;i<=m->rivers;i++)
     {
@@ -2026,15 +2026,15 @@ static int projected_walk_y(int x, int y, int h, unsigned level)
 // formation continues, including beside still-sealed waterfall chambers.
 static int ridge_height(const MineView *view, int col, int row, int h)
 {
-    const MiniBombersGame *g=view->game;
+    const PicoBombersGame *g=view->game;
     const int neighbors=cave_ceiling(view,col,row) ? 4 :
         rock_at(view,col-1,row)+rock_at(view,col+1,row)+
         rock_at(view,col,row-1)+rock_at(view,col,row+1);
     // Keep the downstream bank low enough to see into the opening.
-    if (col==0 || col==MINI_BOMBERS_COLUMNS-1)
+    if (col==0 || col==PICO_BOMBERS_COLUMNS-1)
     {
-        if ((row>0 && mini_bombers_visible_tile(g,col,row-1)==MINI_BOMBERS_STREAM) ||
-            (row+1<MINI_BOMBERS_ROWS && mini_bombers_visible_tile(g,col,row+1)==MINI_BOMBERS_STREAM))
+        if ((row>0 && pico_bombers_visible_tile(g,col,row-1)==PICO_BOMBERS_STREAM) ||
+            (row+1<PICO_BOMBERS_ROWS && pico_bombers_visible_tile(g,col,row+1)==PICO_BOMBERS_STREAM))
             return h;
     }
     const int variation=scenery(col,row,g->level)>>29;
@@ -2049,15 +2049,15 @@ static unsigned rock_vein(int col, int row, int level)
 
 static int relief(const MineView *view, int col, int row, int h)
 {
-    const MiniBombersGame *g=view->game;
-    if (!mini_bombers_game_is_revealed(g, col, row)) return 0;
+    const PicoBombersGame *g=view->game;
+    if (!pico_bombers_game_is_revealed(g, col, row)) return 0;
     switch (view_tile(view,col,row))
     {
-        case MINI_BOMBERS_SEALED:
-        case MINI_BOMBERS_ROCK: return ridge_height(view,col,row,h);
-        case MINI_BOMBERS_CRACK:
-        case MINI_BOMBERS_HIDDEN_EXIT:
-        case MINI_BOMBERS_DIRT: return h;
+        case PICO_BOMBERS_SEALED:
+        case PICO_BOMBERS_ROCK: return ridge_height(view,col,row,h);
+        case PICO_BOMBERS_CRACK:
+        case PICO_BOMBERS_HIDDEN_EXIT:
+        case PICO_BOMBERS_DIRT: return h;
         default: return 0;
     }
 }
@@ -2113,7 +2113,7 @@ static void faded_rock_column(DisplaySurface *s, int x, int top, int end, int fo
 
 // A single silhouette joins each crest to the sloping footprint. Interpolate
 // between an uneven skyline, the rock's shoulders and its buried lower edge.
-#if MINI_BOMBERS_POCKET && defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
+#if PICO_BOMBERS_POCKET && defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
 __attribute__((section(".time_critical.iso_rock"),noinline))
 #endif
 static void rock_face(DisplaySurface *s, int x, int ground, int h, int rise,
@@ -2412,7 +2412,7 @@ static inline void tile_top(DisplaySurface *s, int x, int y, int h,
 
 // Grade the track to a shared height at each join. Round overlapping
 // footprints have no end caps, even where the road changes direction.
-static void iso_track(DisplaySurface *s, const MiniBombersGame *g,
+static void iso_track(DisplaySurface *s, const PicoBombersGame *g,
     int x, int y, int h, int col, int row, int light, unsigned key)
 {
     int ends[2]={0,1}, dx[2], dy[2];
@@ -2468,27 +2468,27 @@ static void iso_track(DisplaySurface *s, const MiniBombersGame *g,
 static void iso_tile(DisplaySurface *s, const MineView *view,
     int x, int y, int h, int col, int row, int light, unsigned frame)
 {
-    const MiniBombersGame *g=view->game;
-    const MiniBombersTile tile = view_tile(view,col,row);
-    if (tile==MINI_BOMBERS_STREAM && (col==0 || col==MINI_BOMBERS_COLUMNS-1 || row==0 || row==MINI_BOMBERS_ROWS-1))
+    const PicoBombersGame *g=view->game;
+    const PicoBombersTile tile = view_tile(view,col,row);
+    if (tile==PICO_BOMBERS_STREAM && (col==0 || col==PICO_BOMBERS_COLUMNS-1 || row==0 || row==PICO_BOMBERS_ROWS-1))
     {
         const int dir=(col==0 || row==0) ? -1 : 1;
-        const bool end=row==0 || row==MINI_BOMBERS_ROWS-1;
+        const bool end=row==0 || row==PICO_BOMBERS_ROWS-1;
         water_surface(s,g,x,y,h,col,row,true,frame);
         water_surface(s,g,x+(end ? -dir : dir)*2*h,y+dir*h,h,col+(end ? 0 : dir),row+(end ? dir : 0),true,frame);
         return;
     }
     const unsigned key = scenery(col,row,g->level);
-    const bool rock = tile == MINI_BOMBERS_ROCK || tile == MINI_BOMBERS_SEALED;
+    const bool rock = tile == PICO_BOMBERS_ROCK || tile == PICO_BOMBERS_SEALED;
     const unsigned lamp = rock ? lamp_face(view,col,row,key) : 0;
-    if (lamp || tile == MINI_BOMBERS_CAMPFIRE) light = 160 + 2*flicker(frame+key);
+    if (lamp || tile == PICO_BOMBERS_CAMPFIRE) light = 160 + 2*flicker(frame+key);
     unsigned seed = (unsigned)col*2654435761u ^ (unsigned)row*2246822519u;
     const int soil = ((col + row/3)/6 + (row + col/4)/5) % 3;
-    const bool dirt = tile == MINI_BOMBERS_DIRT || tile == MINI_BOMBERS_HIDDEN_EXIT || tile == MINI_BOMBERS_CRACK;
+    const bool dirt = tile == PICO_BOMBERS_DIRT || tile == PICO_BOMBERS_HIDDEN_EXIT || tile == PICO_BOMBERS_CRACK;
     const int rise = relief(view, col, row, h);
     // Cull the long lower fringe of the projected viewport. A waterfall
     // may start on a taller neighbour, so keep its original clipping.
-    if (y-rise-3*h >= s->height && tile != MINI_BOMBERS_FALL_POOL) return;
+    if (y-rise-3*h >= s->height && tile != PICO_BOMBERS_FALL_POOL) return;
     const int level_y = rise + terrace(col,row,h,g->level);
     // Extend exposed faces below the top to bridge the steepest terrace step.
     const int depth = rise + (2*h+2)/3;
@@ -2531,11 +2531,11 @@ static void iso_tile(DisplaySurface *s, const MineView *view,
         }
     }
     y -= rise;
-    if (mini_bombers_deep_water(tile) || tile==MINI_BOMBERS_BRIDGE)
+    if (pico_bombers_deep_water(tile) || tile==PICO_BOMBERS_BRIDGE)
     {
         water_surface(s,g,x,y,h,col,row,true,frame);
-        if (tile==MINI_BOMBERS_BRIDGE) bridge_deck(s,x,y,h,light,true,mini_mission(g->level)->vertical);
-        if (tile==MINI_BOMBERS_FALL_POOL && mini_bombers_game_is_revealed(g,col,row-1))
+        if (tile==PICO_BOMBERS_BRIDGE) bridge_deck(s,x,y,h,light,true,pb_mission(g->level)->vertical);
+        if (tile==PICO_BOMBERS_FALL_POOL && pico_bombers_game_is_revealed(g,col,row-1))
             pool(s,x,y,h,true,tile,frame+key,relief(view,col,row-1,h)+terrace(col,row-1,h,g->level));
         return;
     }
@@ -2543,7 +2543,7 @@ static void iso_tile(DisplaySurface *s, const MineView *view,
     const DisplayColor rim = dirt ? soil_color(g->level,35,light) : lit(46,42,43,light);
     const DisplayColor base = dirt ? soil_color(g->level,v-5*soil,light) : lit(76+v,67+v,60+v,light);
     const DisplayColor shade = dirt ? soil_color(g->level,-40,light) : lit(51,46,46,light);
-    const bool road = tile == MINI_BOMBERS_TARMAC;
+    const bool road = tile == PICO_BOMBERS_TARMAC;
     const bool inside = x >= 2*h && x+2*h <= s->width && y >= h && y+h <= s->height;
     tile_top(s,x,y,h,base,base,inside);
     // Stable world-space chips, cracks and small ore veins.
@@ -2552,7 +2552,7 @@ static void iso_tile(DisplaySurface *s, const MineView *view,
     // pattern, so each frame can still change its palette and lighting.
     if (inside && h == 11 && s->width == 480)
     {
-        const unsigned cell = row*MINI_BOMBERS_COLUMNS+col+1;
+        const unsigned cell = row*PICO_BOMBERS_COLUMNS+col+1;
         ChipPattern *pattern = &terrain.pattern[(col+17*row)%CHIP_SLOTS];
         if (pattern->cell != cell)
         {
@@ -2613,27 +2613,27 @@ static void iso_tile(DisplaySurface *s, const MineView *view,
             iso_column(s,edge,y-h+i,width,__builtin_bswap16(RGB565(13,11,18)),
                 __builtin_bswap16(lit(28,24,32,light)));
         }
-        if ((dirt || tile==MINI_BOMBERS_FLOOR || tile==MINI_BOMBERS_BARE) && rock_at(view,u,vrow))
+        if ((dirt || tile==PICO_BOMBERS_FLOOR || tile==PICO_BOMBERS_BARE) && rock_at(view,u,vrow))
             scree(s,x,y,h,side,key^(side*2246822519u),rock_vein(u,vrow,g->level),light);
     }
     if (road) iso_track(s,g,x,y,h,col,row,light,key);
-    if (tile == MINI_BOMBERS_PUDDLE)
+    if (tile == PICO_BOMBERS_PUDDLE)
         pool(s,x,y,h,true,tile,frame+key,0);
-    if (mini_bombers_cave_door(g,col,row,tile))
-        draw_portal(s,x-h/3,y+rise+h/3,h,true,tile==MINI_BOMBERS_CRACK);
-    else if (dirt || tile == MINI_BOMBERS_FLOOR || tile==MINI_BOMBERS_FUNGUS ||
-        mini_bombers_mud(tile) || tile==MINI_BOMBERS_RELIC)
+    if (pico_bombers_cave_door(g,col,row,tile))
+        draw_portal(s,x-h/3,y+rise+h/3,h,true,tile==PICO_BOMBERS_CRACK);
+    else if (dirt || tile == PICO_BOMBERS_FLOOR || tile==PICO_BOMBERS_FUNGUS ||
+        pico_bombers_mud(tile) || tile==PICO_BOMBERS_RELIC)
         cave_detail(s,x,y,h,tile,key,light,true,frame);
-    const unsigned ash = mini_bombers_scorch(g->tiles[row][col]);
+    const unsigned ash = pico_bombers_scorch(g->tiles[row][col]);
     if (ash) scorch_ground(s,g,col,row,x,y,h,true,key,ash);
-    if (tile == MINI_BOMBERS_CAMPFIRE || tile == MINI_BOMBERS_CHARRED_LOGS)
-        campfire(s,x,y,h,frame+key,tile==MINI_BOMBERS_CHARRED_LOGS);
-    if (tile == MINI_BOMBERS_TREASURE)
+    if (tile == PICO_BOMBERS_CAMPFIRE || tile == PICO_BOMBERS_CHARRED_LOGS)
+        campfire(s,x,y,h,frame+key,tile==PICO_BOMBERS_CHARRED_LOGS);
+    if (tile == PICO_BOMBERS_TREASURE)
     {
         diamond(s, x+2, y, h/2+1, RGB565(9,16,30));
         draw_crystals(s, x, y+h/3, h >= 10 ? 24 : 12, key);
     }
-    else if (tile == MINI_BOMBERS_OPEN_EXIT)
+    else if (tile == PICO_BOMBERS_OPEN_EXIT)
     {
         draw_exit(s,x,y,h,true,g->boss_hp!=0);
     }
@@ -2653,17 +2653,17 @@ static int ranger_size(int h)
     return h>=10 ? 32 : h==8 ? 22 : 16;
 }
 
-static void draw_ranger(const MiniBombersMiner *g, DisplaySurface *s,
+static void draw_ranger(const PicoBombersMiner *g, DisplaySurface *s,
     int cx, int cy, int h);
 
 // Keep the hot terrain loop independent of wireless and UI flash fetches.
-#if (APP_ENABLE_SMP || MINI_BOMBERS_POCKET) && defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
+#if (APP_ENABLE_SMP || PICO_BOMBERS_POCKET) && defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
 __attribute__((section(".time_critical.iso_scene"),noinline))
 #endif
 static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
     int hud, int h, int px, int py, unsigned frame, WaitForRows wait_rows)
 {
-    const MiniBombersGame *g=view->game;
+    const PicoBombersGame *g=view->game;
     const int cx = s->width / 2;
     const int cy = (s->height + hud) / 2;
     unsigned heat = 0;
@@ -2677,7 +2677,7 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
     bool saved = false;
     const int ox = cx - (px - py) * (2*h) / 256;
     const int oy = cy - projected_walk_y(px,py,h,g->level);
-    const MiniBombersMiner *p = &g->partner;
+    const PicoBombersMiner *p = &g->partner;
     int ally_x = 0, ally_y = 0;
     if (g->coop)
     {
@@ -2688,30 +2688,30 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
     // A row mask rejects all nine neighbour probes when no visible light
     // is nearby. Refresh from the snapshot so digging and fog take effect
     // immediately. Only three of the 96 columns are queried per tile.
-    uint32_t lamps[MINI_BOMBERS_ROWS][3] = {0};
+    uint32_t lamps[PICO_BOMBERS_ROWS][3] = {0};
     // Bound the light search by the projected viewport plus one cell on
     // every side. A distant revealed tile cannot light a visible neighbour.
     // Neighbours can shift both sum and difference by two. Include the
     // renderer's vertical overhang and one half-diamond at each edge.
     const int min_sum=(hud-oy)/h-4, max_sum=(s->height-oy)/h+13;
     const int min_diff=-ox/(2*h)-3, max_diff=(s->width-ox)/(2*h)+3;
-    for (int row=0; row<MINI_BOMBERS_ROWS; row++)
+    for (int row=0; row<PICO_BOMBERS_ROWS; row++)
     {
         const int lo=min_sum-row > min_diff+row ? min_sum-row : min_diff+row;
         const int hi=max_sum-row < max_diff+row ? max_sum-row : max_diff+row;
-        if (hi<lo || hi<0 || lo>=MINI_BOMBERS_COLUMNS) continue;
-        const int end=hi<MINI_BOMBERS_COLUMNS ? hi/8 : MINI_BOMBERS_COLUMNS/8-1;
+        if (hi<lo || hi<0 || lo>=PICO_BOMBERS_COLUMNS) continue;
+        const int end=hi<PICO_BOMBERS_COLUMNS ? hi/8 : PICO_BOMBERS_COLUMNS/8-1;
         for (int byte=lo>0 ? lo/8 : 0; byte<=end; byte++)
         {
-            unsigned bits = g->revealed[row*(MINI_BOMBERS_COLUMNS/8)+byte];
+            unsigned bits = g->revealed[row*(PICO_BOMBERS_COLUMNS/8)+byte];
             while (bits)
             {
                 const int col = 8*byte+__builtin_ctz(bits);
                 bits &= bits-1;
                 const int t = view_tile(view,col,row);
-                if (t == MINI_BOMBERS_CAMPFIRE || t==MINI_BOMBERS_RELIC ||
-                    (t==MINI_BOMBERS_FUNGUS && (scenery(col,row,g->level)&3)==0) ||
-                    ((t==MINI_BOMBERS_ROCK || t==MINI_BOMBERS_SEALED) && lamp_face(view,col,row,scenery(col,row,g->level))))
+                if (t == PICO_BOMBERS_CAMPFIRE || t==PICO_BOMBERS_RELIC ||
+                    (t==PICO_BOMBERS_FUNGUS && (scenery(col,row,g->level)&3)==0) ||
+                    ((t==PICO_BOMBERS_ROCK || t==PICO_BOMBERS_SEALED) && lamp_face(view,col,row,scenery(col,row,g->level))))
                     lamps[row][col/32] |= 1u << (col%32);
             }
         }
@@ -2720,7 +2720,7 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
     const DisplayColor dark = RGB565(6,9,17);
     // Paint back to front. On each diagonal x+y is constant and x-y
     // advances by two. Skip entire rows and columns outside the viewport.
-    for (int sum = 0; sum <= MINI_BOMBERS_COLUMNS + MINI_BOMBERS_ROWS - 2; sum++)
+    for (int sum = 0; sum <= PICO_BOMBERS_COLUMNS + PICO_BOMBERS_ROWS - 2; sum++)
     {
         const int baseline = oy + sum*h;
         if (baseline + 2*h < hud) continue;
@@ -2737,13 +2737,13 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
         }
         int first = (2*h*sum - ox - 2*h) / (4*h);
         if (first < 0) first = 0;
-        if (first <= sum - MINI_BOMBERS_ROWS) first = sum - MINI_BOMBERS_ROWS + 1;
-        for (int col = first; col <= sum && col < MINI_BOMBERS_COLUMNS; col++)
+        if (first <= sum - PICO_BOMBERS_ROWS) first = sum - PICO_BOMBERS_ROWS + 1;
+        for (int col = first; col <= sum && col < PICO_BOMBERS_COLUMNS; col++)
         {
             const int row = sum - col;
             const int x = ox + (col - row)*2*h;
             if (x - 2*h >= s->width) break;
-            if (!mini_bombers_game_is_revealed(g, col, row)) continue;
+            if (!pico_bombers_game_is_revealed(g, col, row)) continue;
             const int y = baseline - terrace(col,row,h,g->level);
             const int dx = x-cx, dy = sum*h - (px+py)*h/256;
             const int falloff = (dx*dx + 4*dy*dy) * 2 / (h*h);
@@ -2751,8 +2751,8 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
             if (light < 120)
             {
                 const int lo = col ? col-1 : 0;
-                const int hi = col+1 < MINI_BOMBERS_COLUMNS ? col+1 : col;
-                for (int j = row ? row-1 : 0; j <= row+1 && j < MINI_BOMBERS_ROWS && light < 120; j++)
+                const int hi = col+1 < PICO_BOMBERS_COLUMNS ? col+1 : col;
+                for (int j = row ? row-1 : 0; j <= row+1 && j < PICO_BOMBERS_ROWS && light < 120; j++)
                 {
                     if (!(lamps[j][lo/32] | lamps[j][hi/32])) continue;
                     for (int i=lo; i<=hi; i++)
@@ -2773,13 +2773,13 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
                 rock_face(s,x,y,h,rise,key,rock_vein(col,row,g->level),light,
                     true,true,ROCK_CEILING);
             }
-            for (int i = 0; i < MINI_BOMBERS_MAX_BOMBS; i++)
+            for (int i = 0; i < PICO_BOMBERS_MAX_BOMBS; i++)
             {
-                const MiniBombersBomb *b = &g->bombs[i];
+                const PicoBombersBomb *b = &g->bombs[i];
                 if (b->active && b->x == col && b->y == row)
                     draw_bomb(s, b, x-h, y-2*h+2, 2*h);
             }
-            const unsigned ticks = g->flame_count ? mini_bombers_flame_ticks(g,col,row) : 0;
+            const unsigned ticks = g->flame_count ? pico_bombers_flame_ticks(g,col,row) : 0;
             if (ticks)
             {
                 if (ticks > heat && x+h > 0 && x-h < s->width &&
@@ -2787,17 +2787,17 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
                 diamond(s, x, y, h, RGB565(234,63,21));
                 draw_flame(s, x-h, y-2*h+3, 2*h, frame + col*3 + row);
             }
-            for (int i = 0; i < MINI_BOMBERS_MAX_ENEMIES; i++)
+            for (int i = 0; i < PICO_BOMBERS_MAX_ENEMIES; i++)
             {
-                const MiniBombersEnemy *e = &g->enemies[i];
+                const PicoBombersEnemy *e = &g->enemies[i];
                 if (e->alive && e->x == col && e->y == row)
                 {
-                    const int left = mini_bombers_step_left(g);
+                    const int left = pico_bombers_step_left(g);
                     const int dz = terrace(col,row,h,g->level) -
                         terrace(col-e->dx,row-e->dy,h,g->level);
                     const int xx = x-(e->dx-e->dy)*2*h*left/256;
                     const int yy = y-((e->dx+e->dy)*h-dz)*left/256;
-                    const int lift = e->kind == MINI_BAT ? h : 0;
+                    const int lift = e->kind == PB_BAT ? h : 0;
                     draw_enemy(s,xx-h,yy-2*h+2-lift,2*h,e,frame+i*3,g);
                 }
             }
@@ -2837,7 +2837,7 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
     return heat;
 }
 
-static void draw_ranger(const MiniBombersMiner *g, DisplaySurface *s,
+static void draw_ranger(const PicoBombersMiner *g, DisplaySurface *s,
     int cx, int cy, int h)
 {
     if (g->down_ms) { rescue_marker(s,cx,cy-h); return; }
@@ -2907,11 +2907,11 @@ static void exit_legend(DisplaySurface *s, bool iso, int y)
     const int cx=s->width/2;
     const int spacing=big ? 52 : 32;
     if (iso)
-        draw_ranger(&(MiniBombersMiner){.facing_x=1},s,cx-spacing,y+(big ? 14 : 9),big ? 11 : 6);
+        draw_ranger(&(PicoBombersMiner){.facing_x=1},s,cx-spacing,y+(big ? 14 : 9),big ? 11 : 6);
     else
     {
         const int h=big ? 14 : 8;
-        draw_miner(s,cx-spacing-h,y-h,2*h,MINI_BOMBERS_DIRECTION_RIGHT,0,0,false);
+        draw_miner(s,cx-spacing-h,y-h,2*h,PICO_BOMBERS_DIRECTION_RIGHT,0,0,false);
     }
     draw_crystals(s,cx,y+(big ? 11 : 6),big ? 24 : 12,0);
     draw_exit(s,cx+spacing,y,big ? 11 : 6,iso,false);
@@ -2925,7 +2925,7 @@ static void arena_text(DisplaySurface *s, int y, const char *text, DisplayColor 
         text,font,color,RGB565(12,15,23));
 }
 
-static void draw_arena(const MiniBombersAppState *state, DisplaySurface *s)
+static void draw_arena(const PicoBombersAppState *state, DisplaySurface *s)
 {
     const Arena *a = &state->arena;
     const DisplayColor gold = RGB565(252,193,78), cyan = RGB565(78,225,230);
@@ -2955,18 +2955,18 @@ static void draw_arena(const MiniBombersAppState *state, DisplaySurface *s)
 
 // Overlay the charge's footprint after the foreground, including any
 // extra corner the miner must be able to pass through in a diagonal shaft.
-static void draw_tnt_path(DisplaySurface *s, const MiniBombersGame *g, bool iso,
+static void draw_tnt_path(DisplaySurface *s, const PicoBombersGame *g, bool iso,
     int hud, int px, int py, const BlastCell *cells, unsigned count, bool armed)
 {
     const int h=tile_unit(s,iso);
     const int ox=iso ? s->width/2-(px-py)*2*h/256 :
-        h/2-camera_axis(px*h/256,h,MINI_BOMBERS_COLUMNS,s->width);
+        h/2-camera_axis(px*h/256,h,PICO_BOMBERS_COLUMNS,s->width);
     const int oy=iso ? (s->height+hud)/2-projected_walk_y(px,py,h,g->level) :
-        hud+h/2-camera_axis(py*h/256,h,MINI_BOMBERS_ROWS,s->height-hud);
+        hud+h/2-camera_axis(py*h/256,h,PICO_BOMBERS_ROWS,s->height-hud);
     for (unsigned i=0; i<count; i++)
     {
         const int col=cells[i].x, row=cells[i].y;
-        if (!mini_bombers_game_is_revealed(g,col,row)) continue;
+        if (!pico_bombers_game_is_revealed(g,col,row)) continue;
         const int x=ox+(iso ? (col-row)*2*h : col*h);
         const int y=oy+(iso ? (col+row)*h-terrace(col,row,h,g->level)-h/2 : row*h);
         const int r=armed ? 1 : iso ? h/2 : h/3;
@@ -2984,31 +2984,31 @@ static void draw_tnt_path(DisplaySurface *s, const MiniBombersGame *g, bool iso,
 
 // Render the original pickup icon, including the gem's colour and shape.
 // Cash is shared in co-op. Only the miner who walked over it sees this entry.
-static void pickup_icon(DisplaySurface *d,const MiniPickup *p,int level,int x,int y)
+static void pickup_icon(DisplaySurface *d,const PicoBombersPickup *p,int level,int x,int y)
 {
-    if (p->tile==MINI_BOMBERS_TREASURE)
+    if (p->tile==PICO_BOMBERS_TREASURE)
         draw_crystals(d,x,y+12,24,scenery(p->x,p->y,level));
-    else if (p->tile==MINI_FEATURE) draw_cart(d,x,y+4,11);
-    else cave_detail(d,x,y+3,11,MINI_BOMBERS_RELIC,0,180,false,0);
+    else if (p->tile==PB_FEATURE) draw_cart(d,x,y+4,11);
+    else cave_detail(d,x,y+3,11,PICO_BOMBERS_RELIC,0,180,false,0);
 }
 
-static void pickup_text(char *line,size_t size,const MiniPickup *p)
+static void pickup_text(char *line,size_t size,const PicoBombersPickup *p)
 {
-    if (p->tile==MINI_BOMBERS_TREASURE) snprintf(line,size,"Gem  +$%d",MINI_GEM_CASH);
-    else if (p->tile==MINI_FEATURE) snprintf(line,size,"Mine cart  +$%d",MINI_CART_CASH);
+    if (p->tile==PICO_BOMBERS_TREASURE) snprintf(line,size,"Gem  +$%d",PB_GEM_CASH);
+    else if (p->tile==PB_FEATURE) snprintf(line,size,"Mine cart  +$%d",PB_CART_CASH);
     else
     {
-        const char *item=gear_names[MINI_REMOTE+p->special];
-        snprintf(line,size,"Chest  +$%d%s%s%s",MINI_CHEST_CASH,
+        const char *item=gear_names[PB_REMOTE+p->special];
+        snprintf(line,size,"Chest  +$%d%s%s%s",PB_CHEST_CASH,
             p->awards&PICKUP_TNT ? "  +1 TNT" : "",
             p->awards&PICKUP_SPECIAL ? "  +1 " : "",
             p->awards&PICKUP_SPECIAL ? item : "");
     }
 }
 
-static void pickup_notice(DisplaySurface *d,const MiniBombersAppState *s,int y)
+static void pickup_notice(DisplaySurface *d,const PicoBombersAppState *s,int y)
 {
-    const MiniPickup *p=s->arena.pickups.recent;
+    const PicoBombersPickup *p=s->arena.pickups.recent;
     char line[48];
     pickup_text(line,sizeof(line),p);
     const int w=display_text_width(line,DISPLAY_FONT_COMPACT)+56;
@@ -3020,7 +3020,7 @@ static void pickup_notice(DisplaySurface *d,const MiniBombersAppState *s,int y)
     display_draw_text_with_font(d,x+42,y+8,line,DISPLAY_FONT_COMPACT,gold,dark);
 }
 
-static void draw_loot(DisplaySurface *d,const MiniBombersAppState *s)
+static void draw_loot(DisplaySurface *d,const PicoBombersAppState *s)
 {
     const DisplayColor dark=RGB565(10,16,24),panel=RGB565(26,39,55);
     const DisplayColor gold=RGB565(255,199,83),cyan=RGB565(103,229,242);
@@ -3028,29 +3028,29 @@ static void draw_loot(DisplaySurface *d,const MiniBombersAppState *s)
     centered(d,6,"Recent pickups",DISPLAY_FONT_MEDIUM,gold,dark);
     centered(d,31,s->game.coop ? "Your finds this mine   /   Cash is shared" :
         "This mine   /   Newest first",DISPLAY_FONT_SMALL,cyan,dark);
-    const MiniPickup *recent=s->arena.pickups.recent;
+    const PicoBombersPickup *recent=s->arena.pickups.recent;
     if (!recent[0].tile)
         centered(d,144,"No pickups yet",DISPLAY_FONT_COMPACT,DISPLAY_COLOR_WHITE,dark);
-    for (int i=0;i<MINI_PICKUP_COUNT && recent[i].tile;i++)
+    for (int i=0;i<PB_PICKUP_COUNT && recent[i].tile;i++)
     {
-        const MiniPickup *p=recent+i;
+        const PicoBombersPickup *p=recent+i;
         const int y=50+47*i;
         char line[48];
         pickup_text(line,sizeof(line),p);
         display_fill_rectangle(d,10,y,d->width-20,44,panel);
         pickup_icon(d,p,s->game.level,32,y+22);
         display_draw_text_with_font(d,56,y+5,line,DISPLAY_FONT_COMPACT,DISPLAY_COLOR_WHITE,panel);
-        const char *desc=p->tile==MINI_FEATURE ? "Salvaged for cash" :
-            p->tile==MINI_BOMBERS_TREASURE ? "Helps locate the exit" :
+        const char *desc=p->tile==PB_FEATURE ? "Salvaged for cash" :
+            p->tile==PICO_BOMBERS_TREASURE ? "Helps locate the exit" :
             !p->awards ? "TNT and special explosive stock full" :
             !(p->awards&PICKUP_SPECIAL) ? "Special explosive stock full" :
-            !(p->awards&PICKUP_TNT) ? "Extra TNT full" : gear_help[MINI_REMOTE+p->special];
+            !(p->awards&PICKUP_TNT) ? "Extra TNT full" : gear_help[PB_REMOTE+p->special];
         display_draw_text_with_font(d,56,y+25,desc,DISPLAY_FONT_SMALL,cyan,panel);
     }
     centered(d,292,"BTN2   Back to map",DISPLAY_FONT_COMPACT,gold,dark);
 }
 
-static uint32_t render_view(const MiniBombersAppState *state,
+static uint32_t render_view(const PicoBombersAppState *state,
     DisplaySurface *surface, bool iso, WaitForRows wait_rows)
 {
     if (state->multiplayer && (state->arena.syncing || state->arena.request_sync))
@@ -3095,7 +3095,7 @@ static uint32_t render_view(const MiniBombersAppState *state,
             "NO PACKETS" : "SYNCING",surface->height==135 ? "B  Leave" : "BTN2 LEAVE");
         return 0;
     }
-    const MiniBombersGame *game = &state->game;
+    const PicoBombersGame *game = &state->game;
     const bool large = surface->height >= 300;
     const int hud_height = large ? 40 : 27;
     const int px = game->miner.player_x*256 + game->miner.offset_x;
@@ -3108,12 +3108,12 @@ static uint32_t render_view(const MiniBombersAppState *state,
         draw_isometric(&view, surface, hud_height, unit, px, py, frame, wait_rows) :
         draw_top_down(&view, surface, hud_height, unit, px, py, frame, wait_rows);
 
-    for (int i=0; i<MINI_BOMBERS_MAX_BOMBS; i++)
+    for (int i=0; i<PICO_BOMBERS_MAX_BOMBS; i++)
     {
-        const MiniBombersBomb *b=&game->bombs[i];
+        const PicoBombersBomb *b=&game->bombs[i];
         if (!b->active || !b->aim || under_roof(&view,b->x,b->y)) continue;
-        BlastCell cells[MINI_BOMBERS_TNT_CELLS];
-        unsigned count=mini_bombers_tnt_path(game,b->x,b->y,b->aim,cells);
+        BlastCell cells[PICO_BOMBERS_TNT_CELLS];
+        unsigned count=pico_bombers_tnt_path(game,b->x,b->y,b->aim,cells);
         draw_tnt_path(surface,game,iso,hud_height,px,py,cells,count,true);
     }
     display_fill_rectangle(
@@ -3130,12 +3130,12 @@ static uint32_t render_view(const MiniBombersAppState *state,
     if (state->menu.page==MENU_TNT)
     {
         const unsigned dir=grid_aim(state,iso);
-        BlastCell cells[MINI_BOMBERS_TNT_CELLS];
+        BlastCell cells[PICO_BOMBERS_TNT_CELLS];
         const int mx=game->miner.player_x, my=game->miner.player_y;
-        const unsigned count=mini_bombers_tnt_path(game,mx,my,dir,cells);
+        const unsigned count=pico_bombers_tnt_path(game,mx,my,dir,cells);
         draw_tnt_path(surface,game,iso,hud_height,px,py,cells,count,false);
         static const char *const names[]={"","UP","UP-RIGHT","RIGHT","DOWN-RIGHT","DOWN","DOWN-LEFT","LEFT","UP-LEFT"};
-        const bool available=mini_bombers_can_plant(game);
+        const bool available=pico_bombers_can_plant(game);
         snprintf(status,sizeof(status),"TNT x%u   %s   %s",game->miner.tnt,names[state->aim],
             !available ? "BOMB BUSY" : !count ? "BLOCKED" : large ? "1.5s FUSE" : "1.5s");
         display_draw_text_with_font(surface,6,pocket ? 1 : 3,status,
@@ -3166,7 +3166,7 @@ static uint32_t render_view(const MiniBombersAppState *state,
         if (large)
         {
             // Keep personal gear outside the two full-height touch targets.
-            const MiniKit *kit=&game->miner.kit;
+            const PicoBombersKit *kit=&game->miner.kit;
             const DisplayColor equipped=RGB565(109,240,185), empty=RGB565(169,177,188);
             snprintf(status,sizeof(status),"Armor %u",kit->armor);
             display_draw_text_with_font(surface,140,20,status,font,kit->armor ? equipped : empty,bg);
@@ -3182,7 +3182,7 @@ static uint32_t render_view(const MiniBombersAppState *state,
         }
     }
 
-    if (large && state->menu.page!=MENU_TNT && game->status==MINI_BOMBERS_PLAYING)
+    if (large && state->menu.page!=MENU_TNT && game->status==PICO_BOMBERS_PLAYING)
     {
         if (state->arena.pickups.remaining_ms && (!state->multiplayer || !state->arena.stalled) &&
             !game->miner.down_ms && !game->partner.down_ms && !game->warning_ms)
@@ -3198,27 +3198,27 @@ static uint32_t render_view(const MiniBombersAppState *state,
         display_draw_text_with_font(surface,x+27,4,"KIT",DISPLAY_FONT_SMALL,DISPLAY_COLOR_WHITE,bg);
         display_draw_text_with_font(surface,x+38-display_text_width(status,DISPLAY_FONT_SMALL)/2,20,
             status,DISPLAY_FONT_SMALL,game->miner.tnt ? RGB565(255,209,93) : RGB565(159,151,143),bg);
-        display_draw_text_with_font(surface,x+101,20,mini_at_exit(game) ? (mini_remaining(game) ? "LOCK" : "EXIT") : "BOMB",DISPLAY_FONT_SMALL,
+        display_draw_text_with_font(surface,x+101,20,pb_at_exit(game) ? (pb_remaining(game) ? "LOCK" : "EXIT") : "BOMB",DISPLAY_FONT_SMALL,
             DISPLAY_COLOR_WHITE,RGB565(22,27,34));
     }
-    const bool final=game->level==MINI_MINES;
+    const bool final=game->level==PB_MINES;
     const char *won=state->save_failed ? "SAVE FAILED" : final ? "CAMPAIGN CLEARED!" : "MINE CLEARED!";
     if (game->coop && state->arena.stalled)
         draw_center_message(surface,state->arena.link.status == PEER_WAITING ?
             "NO PACKETS" : "SYNCING",pocket ? "B  Menu" : "BTN2 MENU");
-    else if (game->coop && game->status != MINI_BOMBERS_PLAYING)
+    else if (game->coop && game->status != PICO_BOMBERS_PLAYING)
     {
-        draw_center_message(surface,game->status == MINI_BOMBERS_WON ? won : "TEAM OUT OF LIVES",
+        draw_center_message(surface,game->status == PICO_BOMBERS_WON ? won : "TEAM OUT OF LIVES",
             !state->arena.host ? "WAITING FOR HOST" :
-            game->status==MINI_BOMBERS_LOST ? (pocket ? "A  Restart region" : "BTN1 RESTART REGION") :
+            game->status==PICO_BOMBERS_LOST ? (pocket ? "A  Restart region" : "BTN1 RESTART REGION") :
             final ? (pocket ? "A  New campaign" : "BTN1 NEW CAMPAIGN") :
             (pocket ? "A  Continue" : "BTN1 CONTINUE"));
     }
-    else if (game->status == MINI_BOMBERS_WON)
+    else if (game->status == PICO_BOMBERS_WON)
     {
         draw_center_message(surface, won, final ? (pocket ? "A  New campaign" : "BTN1 NEW CAMPAIGN") : pocket ? "A  Next level" : "BTN1: NEXT LEVEL");
     }
-    else if (game->status == MINI_BOMBERS_LOST)
+    else if (game->status == PICO_BOMBERS_LOST)
     {
         draw_center_message(surface, "OUT OF LIVES", pocket ? "A  Restart region" : "BTN1 RESTART REGION");
     }
@@ -3226,20 +3226,20 @@ static uint32_t render_view(const MiniBombersAppState *state,
     // Strongest visible flame wins, including late chain reactions. Four
     // 90 ms flame stages fade from warm yellow through orange to embers.
     static const uint32_t glow[] = {0, 0x040000, 0x0c0200, 0x1a0800, 0x281804};
-    _Static_assert(sizeof(glow)/sizeof(*glow) == MINI_BOMBERS_FLAME_TICKS+1,
+    _Static_assert(sizeof(glow)/sizeof(*glow) == PICO_BOMBERS_FLAME_TICKS+1,
         "LED palette must match the flame lifetime");
-    if (game->status != MINI_BOMBERS_PLAYING || (game->coop && state->arena.stalled))
+    if (game->status != PICO_BOMBERS_PLAYING || (game->coop && state->arena.stalled))
         return 0;
     return glow[heat];
 }
 
 static bool capture_game(const void *memory, void *snapshot, size_t capacity)
 {
-    const MiniBombersAppState *state = memory;
+    const PicoBombersAppState *state = memory;
     // Keep the start screen and lobby on the live app context.
     if (capacity < sizeof(*state) || state->start_visible ||
         (state->multiplayer && !state->arena.playing)) return false;
-    MiniBombersAppState *copy = snapshot;
+    PicoBombersAppState *copy = snapshot;
     *copy = *state;
     copy->context = NULL;
     copy->game.random_source = NULL;
@@ -3256,14 +3256,14 @@ static uint32_t benchmark_random(void *ctx)
     return *seed;
 }
 
-bool mini_bombers_prepare_benchmark(void *snapshot, size_t capacity)
+bool pico_bombers_prepare_benchmark(void *snapshot, size_t capacity)
 {
-    MiniBombersAppState *state = snapshot;
+    PicoBombersAppState *state = snapshot;
     if (capacity < sizeof(*state)) return false;
     memset(state,0,sizeof(*state));
-    MiniBombersGame *g = &state->game;
+    PicoBombersGame *g = &state->game;
     uint32_t seed = 1245;
-    mini_bombers_game_init(g,benchmark_random,&seed);
+    pico_bombers_game_init(g,benchmark_random,&seed);
     g->random_context = NULL;
     g->random_source = NULL;
     memset(g->revealed,0xff,sizeof(g->revealed));
@@ -3277,12 +3277,12 @@ bool mini_bombers_prepare_benchmark(void *snapshot, size_t capacity)
     return true;
 }
 
-static void mini_bombers_render(const void *state, DisplaySurface *surface)
+static void pico_bombers_render(const void *state, DisplaySurface *surface)
 {
     render_view(state, surface, false, NULL);
 }
 
-static uint32_t mini_bombers_rows(const void *state, DisplaySurface *surface, WaitForRows wait_rows)
+static uint32_t pico_bombers_rows(const void *state, DisplaySurface *surface, WaitForRows wait_rows)
 {
     return render_view(state, surface, false, wait_rows);
 }
@@ -3297,12 +3297,12 @@ static uint32_t iso_rows(const void *state, DisplaySurface *surface, WaitForRows
     return render_view(state, surface, true, wait_rows);
 }
 
-const Application mini_bombers_iso_application = {
-    .name = "Mini Bombers ISO",
+const Application pico_bombers_iso_application = {
+    .name = "Pico Bombers ISO",
     .required_capabilities = APP_CAP_DISPLAY | APP_CAP_INPUT,
-    .state_size = sizeof(MiniBombersAppState),
+    .state_size = sizeof(PicoBombersAppState),
     .state_policy = APP_STATE_TRANSIENT,
-    .start = mini_bombers_start,
+    .start = pico_bombers_start,
     .stop = stop_game,
     .capture_render = capture_game,
     .handle_event = iso_handle_event,
@@ -3311,18 +3311,18 @@ const Application mini_bombers_iso_application = {
     .render_rows = iso_rows,
 };
 
-const Application mini_bombers_application = {
-    .name = "Mini Bombers",
+const Application pico_bombers_application = {
+    .name = "Pico Bombers",
     .required_capabilities = APP_CAP_DISPLAY | APP_CAP_INPUT,
-    .state_size = sizeof(MiniBombersAppState),
+    .state_size = sizeof(PicoBombersAppState),
     .state_policy = APP_STATE_TRANSIENT,
-    .start = mini_bombers_start,
+    .start = pico_bombers_start,
     .pause = NULL,
     .resume = NULL,
     .stop = stop_game,
     .capture_render = capture_game,
-    .handle_event = mini_bombers_handle_event,
-    .update = mini_bombers_update,
-    .render = mini_bombers_render,
-    .render_rows = mini_bombers_rows,
+    .handle_event = pico_bombers_handle_event,
+    .update = pico_bombers_update,
+    .render = pico_bombers_render,
+    .render_rows = pico_bombers_rows,
 };

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Mini Bombers USB test builds on Pico W or Pico 2 W."""
+"""Exercise Pico Bombers USB test builds on Pico W or Pico 2 W."""
 
 import argparse
 import os

@@ -34,7 +34,7 @@ def main() -> int:
     parser.add_argument("--port", default="/dev/cu.usbmodem*")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--mini-bombers", action="store_true",
+    parser.add_argument("--pico-bombers", "--mini-bombers", action="store_true",
                         help="Request one co-op telemetry report per second")
     args = parser.parse_args()
 
@@ -56,7 +56,7 @@ def main() -> int:
                         continue
 
                     try:
-                        fd = open_serial(port, args.baud, args.mini_bombers)
+                        fd = open_serial(port, args.baud, args.pico_bombers)
                         next_report = 0.0
                     except OSError:
                         time.sleep(0.2)
@@ -67,7 +67,7 @@ def main() -> int:
                     print(f"[capture] Connected to {port}; logging to {args.log}", flush=True)
 
                 try:
-                    if args.mini_bombers and time.monotonic() >= next_report:
+                    if args.pico_bombers and time.monotonic() >= next_report:
                         os.write(fd, b"t")
                         next_report = time.monotonic() + 1
                     readable, _, _ = select.select([fd], [], [], 0.5)

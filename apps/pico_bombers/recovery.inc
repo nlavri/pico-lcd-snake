@@ -5,9 +5,9 @@
 // Skip process-local RNG pointers entirely, even when a chunk straddles them.
 enum {
     SNAPSHOT=16, ACK=32, REQUEST=64,
-    PREFIX=offsetof(MiniBombersGame,random_source),
-    SUFFIX=offsetof(MiniBombersGame,cash),
-    WIRE_SIZE=PREFIX+sizeof(MiniBombersGame)-SUFFIX,
+    PREFIX=offsetof(PicoBombersGame,random_source),
+    SUFFIX=offsetof(PicoBombersGame,cash),
+    WIRE_SIZE=PREFIX+sizeof(PicoBombersGame)-SUFFIX,
     CHUNK_BYTES=PEER_BYTES-24, CHUNKS=(WIRE_SIZE+CHUNK_BYTES-1)/CHUNK_BYTES
 };
 _Static_assert(CHUNKS<256,"chunk number must fit in one byte");
@@ -16,7 +16,7 @@ unsigned arena_progress(const Arena *a) { return a->chunk*100u/CHUNKS; }
 
 static uint16_t transfer_id(const uint8_t *p) { return (p[12]<<8)|p[13]; }
 
-static void transfer_data(MiniBombersGame *g,uint8_t *payload,unsigned index,bool sending)
+static void transfer_data(PicoBombersGame *g,uint8_t *payload,unsigned index,bool sending)
 {
     uint8_t *bytes=(uint8_t *)g;
     unsigned offset=index*CHUNK_BYTES;
@@ -38,7 +38,7 @@ static void reset_inputs(Arena *a)
     memset(a->checks,0,sizeof(a->checks));
 }
 
-static void start_transfer(Arena *a,const MiniBombersGame *g)
+static void start_transfer(Arena *a,const PicoBombersGame *g)
 {
     if (!++a->transfer) a->transfer++;
     a->chunk=0;
@@ -47,7 +47,7 @@ static void start_transfer(Arena *a,const MiniBombersGame *g)
     reset_inputs(a);
 }
 
-static void write_chunk(Arena *a,MiniBombersGame *g,uint8_t *out)
+static void write_chunk(Arena *a,PicoBombersGame *g,uint8_t *out)
 {
     if (a->request_sync)
     {
@@ -68,42 +68,42 @@ static void write_chunk(Arena *a,MiniBombersGame *g,uint8_t *out)
     else put32(out+16,a->last_seq);
 }
 
-static bool valid_game(const MiniBombersGame *g)
+static bool valid_game(const PicoBombersGame *g)
 {
-    if (!g->level || g->level>MINI_MINES || !g->enemy_step_ms ||
-        g->status>MINI_BOMBERS_LOST || g->flame_count>MINI_BOMBERS_MAX_FLAMES ||
-        g->blast_radius>MINI_BOMBERS_MAX_RANGE || g->miner.id || g->partner.id!=1 ||
-        g->bomb_capacity>MINI_BOMBERS_MAX_CAPACITY || !g->coop ||
-        g->exit_x<1 || g->exit_x>=MINI_BOMBERS_COLUMNS-1 ||
-        g->exit_y<1 || g->exit_y>=MINI_BOMBERS_ROWS-1 ||
-        g->spawn_x<1 || g->spawn_x>=MINI_BOMBERS_COLUMNS-2 ||
-        g->spawn_y<1 || g->spawn_y>=MINI_BOMBERS_ROWS-1) return false;
+    if (!g->level || g->level>PB_MINES || !g->enemy_step_ms ||
+        g->status>PICO_BOMBERS_LOST || g->flame_count>PICO_BOMBERS_MAX_FLAMES ||
+        g->blast_radius>PICO_BOMBERS_MAX_RANGE || g->miner.id || g->partner.id!=1 ||
+        g->bomb_capacity>PICO_BOMBERS_MAX_CAPACITY || !g->coop ||
+        g->exit_x<1 || g->exit_x>=PICO_BOMBERS_COLUMNS-1 ||
+        g->exit_y<1 || g->exit_y>=PICO_BOMBERS_ROWS-1 ||
+        g->spawn_x<1 || g->spawn_x>=PICO_BOMBERS_COLUMNS-2 ||
+        g->spawn_y<1 || g->spawn_y>=PICO_BOMBERS_ROWS-1) return false;
     for (unsigned i=0;i<2;i++)
     {
-        const MiniBombersMiner *m=i ? &g->partner : &g->miner;
-        if (m->player_x<1 || m->player_x>=MINI_BOMBERS_COLUMNS-1 ||
-            m->player_y<1 || m->player_y>=MINI_BOMBERS_ROWS-1) return false;
+        const PicoBombersMiner *m=i ? &g->partner : &g->miner;
+        if (m->player_x<1 || m->player_x>=PICO_BOMBERS_COLUMNS-1 ||
+            m->player_y<1 || m->player_y>=PICO_BOMBERS_ROWS-1) return false;
     }
-    for (unsigned i=0;i<MINI_BOMBERS_MAX_BOMBS;i++)
+    for (unsigned i=0;i<PICO_BOMBERS_MAX_BOMBS;i++)
     {
-        const MiniBombersBomb *b=&g->bombs[i];
-        if (b->active && (b->x<1 || b->x>=MINI_BOMBERS_COLUMNS-1 ||
-            b->y<1 || b->y>=MINI_BOMBERS_ROWS-1 || b->aim>8 ||
+        const PicoBombersBomb *b=&g->bombs[i];
+        if (b->active && (b->x<1 || b->x>=PICO_BOMBERS_COLUMNS-1 ||
+            b->y<1 || b->y>=PICO_BOMBERS_ROWS-1 || b->aim>8 ||
             (b->tool && (b->tool<TOOL_REMOTE || b->tool>TOOL_MEGA)))) return false;
     }
-    for (unsigned i=0;i<MINI_BOMBERS_MAX_ENEMIES;i++)
+    for (unsigned i=0;i<PICO_BOMBERS_MAX_ENEMIES;i++)
     {
-        const MiniBombersEnemy *e=&g->enemies[i];
-        if (e->alive && (e->x<1 || e->x>=MINI_BOMBERS_COLUMNS-1 ||
-            e->y<1 || e->y>=MINI_BOMBERS_ROWS-1 || e->kind>=MINI_ENEMY_KINDS)) return false;
+        const PicoBombersEnemy *e=&g->enemies[i];
+        if (e->alive && (e->x<1 || e->x>=PICO_BOMBERS_COLUMNS-1 ||
+            e->y<1 || e->y>=PICO_BOMBERS_ROWS-1 || e->kind>=PB_ENEMY_KINDS)) return false;
     }
     for (unsigned i=0;i<g->flame_count;i++)
-        if (!g->flames[i].ticks || g->flames[i].ticks>MINI_BOMBERS_FLAME_TICKS ||
-            g->flames[i].cell>=MINI_BOMBERS_COLUMNS*MINI_BOMBERS_ROWS) return false;
+        if (!g->flames[i].ticks || g->flames[i].ticks>PICO_BOMBERS_FLAME_TICKS ||
+            g->flames[i].cell>=PICO_BOMBERS_COLUMNS*PICO_BOMBERS_ROWS) return false;
     return true;
 }
 
-static void read_chunk(Arena *a,MiniBombersGame *g,const uint8_t *in,uint16_t round,uint32_t tick)
+static void read_chunk(Arena *a,PicoBombersGame *g,const uint8_t *in,uint16_t round,uint32_t tick)
 {
     if (!transfer_id(in) || in[14]>=CHUNKS) return;
     if (!a->syncing || transfer_id(in)!=a->transfer)
@@ -134,5 +134,5 @@ static void read_chunk(Arena *a,MiniBombersGame *g,const uint8_t *in,uint16_t ro
     }
     g->random_source=random_value;
     g->random_context=a;
-    mini_bombers_swap_miners(g);
+    pico_bombers_swap_miners(g);
 }

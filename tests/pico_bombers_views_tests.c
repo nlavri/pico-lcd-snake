@@ -1,8 +1,8 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-#include "mini_bombers_app.h"
-#include "mini_bombers_game.h"
+#include "pico_bombers_app.h"
+#include "pico_bombers_game.h"
 #include "platform/network.h"
 
 #include "platform/mine_save.h"
@@ -93,7 +93,7 @@ void display_draw_rectangle(DisplaySurface *s, uint16_t x, uint16_t y,
 
 static void check_views(uint16_t width, uint16_t height)
 {
-    const Application *views[] = {&mini_bombers_application, &mini_bombers_iso_application};
+    const Application *views[] = {&pico_bombers_application, &pico_bombers_iso_application};
     AppContext context = {.display_width = width, .display_height = height};
     const size_t size = views[0]->state_size;
     assert(size == views[1]->state_size && size <= 8192);
@@ -106,12 +106,12 @@ static void check_views(uint16_t width, uint16_t height)
         states[i] = calloc(1, size);
         surfaces[i] = (DisplaySurface){malloc(bytes), width, height};
         assert(views[i]->start(states[i], &context));
-        MiniBombersGame *game = states[i];
+        PicoBombersGame *game = states[i];
         game->miner.player_x=game->miner.player_y=1;
         for (int j=1;j<=6;j++)
-            for (int k=1;k<=6;k++) game->tiles[j][k]=MINI_BOMBERS_FLOOR;
+            for (int k=1;k<=6;k++) game->tiles[j][k]=PICO_BOMBERS_FLOOR;
         memset(game->revealed,255,sizeof(game->revealed));
-        game->tiles[1][3] = MINI_BOMBERS_TREASURE;
+        game->tiles[1][3] = PICO_BOMBERS_TREASURE;
     }
     const InputButton buttons[] = {INPUT_A, INPUT_B, INPUT_RIGHT, INPUT_A, INPUT_DOWN};
     for (size_t k = 0; k < sizeof(buttons)/sizeof(buttons[0]); k++)
@@ -126,7 +126,7 @@ static void check_views(uint16_t width, uint16_t height)
         if (k < 2) assert(memcmp(states[0], states[1], size) == 0);
         if (k == 2)
         {
-            const MiniBombersGame *top = states[0], *iso = states[1];
+            const PicoBombersGame *top = states[0], *iso = states[1];
             assert(top->miner.offset_x > 0 && top->miner.offset_y == 0);
             assert(iso->miner.offset_x > 0 && iso->miner.offset_y < 0);
         }
@@ -134,20 +134,20 @@ static void check_views(uint16_t width, uint16_t height)
         {
             for (int i = 0; i < 2; i++)
             {
-                MiniBombersGame *game = states[i];
+                PicoBombersGame *game = states[i];
                 void *before = malloc(bytes);
                 memcpy(before,surfaces[i].pixels,bytes);
-                game->tiles[1][3] = MINI_BOMBERS_FLOOR;
+                game->tiles[1][3] = PICO_BOMBERS_FLOOR;
                 views[i]->render(states[i], &surfaces[i]);
                 assert(memcmp(before,surfaces[i].pixels,bytes) != 0);
-                game->tiles[1][3] = MINI_BOMBERS_TREASURE;
-                for (int col=1; col<=5; col++) game->tiles[2][col]=MINI_BOMBERS_STREAM;
+                game->tiles[1][3] = PICO_BOMBERS_TREASURE;
+                for (int col=1; col<=5; col++) game->tiles[2][col]=PICO_BOMBERS_STREAM;
                 views[i]->render(states[i], &surfaces[i]);
                 memcpy(before,surfaces[i].pixels,bytes);
                 assert(views[i]->update(states[i], 90) == APP_RESULT_REDRAW);
                 views[i]->render(states[i], &surfaces[i]);
                 assert(memcmp(before,surfaces[i].pixels,bytes) != 0);
-                for (int col=1; col<=5; col++) game->tiles[2][col]=MINI_BOMBERS_FLOOR;
+                for (int col=1; col<=5; col++) game->tiles[2][col]=PICO_BOMBERS_FLOOR;
                 const InputEvent pause = {.button = INPUT_B, .action = INPUT_PRESSED};
                 views[i]->handle_event(states[i], &pause);
                 assert(views[i]->update(states[i], 90) == APP_RESULT_CONTINUE);
@@ -159,7 +159,7 @@ static void check_views(uint16_t width, uint16_t height)
     }
     for (int i = 0; i < 2; i++)
     {
-        MiniBombersGame *game = states[i];
+        PicoBombersGame *game = states[i];
         const InputEvent release = {.button=INPUT_RIGHT, .action=INPUT_RELEASED};
         const InputEvent down = {.button=INPUT_DOWN, .action=INPUT_RELEASED};
         views[i]->handle_event(states[i], &release);
@@ -167,18 +167,18 @@ static void check_views(uint16_t width, uint16_t height)
         game->enemy_elapsed_ms = 0;
         game->enemy_step_ms = 5000;
         game->bombs[0].active = false;
-        game->tiles[2][3] = MINI_BOMBERS_FLOOR;
+        game->tiles[2][3] = PICO_BOMBERS_FLOOR;
         // Isolate the sprite from torch and water animation.
         memset(game->revealed, 0, sizeof(game->revealed));
-        const int cell = 2*MINI_BOMBERS_COLUMNS + 3;
+        const int cell = 2*PICO_BOMBERS_COLUMNS + 3;
         game->revealed[cell/8] = 1u << (cell%8);
         void *before = malloc(bytes);
-        for (int kind = 0; kind < MINI_ENEMY_KINDS; kind++)
+        for (int kind = 0; kind < PB_ENEMY_KINDS; kind++)
         {
-            game->enemies[0] = (MiniBombersEnemy){.alive=true,.x=3,.y=2,.kind=kind};
+            game->enemies[0] = (PicoBombersEnemy){.alive=true,.x=3,.y=2,.kind=kind};
             views[i]->render(states[i], &surfaces[i]);
             memcpy(before,surfaces[i].pixels,bytes);
-            views[i]->update(states[i], kind == MINI_BAT ? 90 : 180);
+            views[i]->update(states[i], kind == PB_BAT ? 90 : 180);
             views[i]->render(states[i], &surfaces[i]);
             assert(memcmp(before,surfaces[i].pixels,bytes) != 0);
         }
@@ -192,9 +192,9 @@ static void check_views(uint16_t width, uint16_t height)
         game->miner.dig_ms = 0;
         views[i]->render(states[i], &surfaces[i]);
         assert(memcmp(before,surfaces[i].pixels,bytes) != 0);
-        game->tiles[2][3] = MINI_BOMBERS_FALL_POOL;
-        game->tiles[1][3] = MINI_BOMBERS_ROCK;
-        game->revealed[(cell-MINI_BOMBERS_COLUMNS)/8] |= 1u << (cell%8);
+        game->tiles[2][3] = PICO_BOMBERS_FALL_POOL;
+        game->tiles[1][3] = PICO_BOMBERS_ROCK;
+        game->revealed[(cell-PICO_BOMBERS_COLUMNS)/8] |= 1u << (cell%8);
         views[i]->render(states[i], &surfaces[i]);
         memcpy(before,surfaces[i].pixels,bytes);
         views[i]->update(states[i],90);
@@ -207,12 +207,12 @@ static void check_views(uint16_t width, uint16_t height)
             memset(game->revealed,0,sizeof(game->revealed));
             views[i]->render(states[i], &surfaces[i]);
             memcpy(before,surfaces[i].pixels,bytes);
-            const int front = 2*MINI_BOMBERS_COLUMNS+2;
+            const int front = 2*PICO_BOMBERS_COLUMNS+2;
             // Exercise a high ridge. An isolated boulder is low enough
             // that the sprite can be entirely above its silhouette.
-            game->tiles[1][2] = game->tiles[3][2] = MINI_BOMBERS_ROCK;
-            game->tiles[2][1] = game->tiles[2][3] = MINI_BOMBERS_ROCK;
-            game->tiles[2][2] = MINI_BOMBERS_ROCK;
+            game->tiles[1][2] = game->tiles[3][2] = PICO_BOMBERS_ROCK;
+            game->tiles[2][1] = game->tiles[2][3] = PICO_BOMBERS_ROCK;
+            game->tiles[2][2] = PICO_BOMBERS_ROCK;
             game->revealed[front/8] = 1u << (front%8);
             views[i]->render(states[i], &surfaces[i]);
             const int center = (height+(height >= 300 ? 40 : 27))/2;
@@ -267,16 +267,18 @@ static void check_inventory(const Application *app,bool iso)
     DisplaySurface screen={calloc(480*320,2),480,320};
     void *state=calloc(1,app->state_size);
     assert(app->start(state,&ctx));
+    assert(!strcmp(app->name,iso ? "Pico Bombers ISO" : "Pico Bombers"));
+    assert(shows(app,state,&screen,app->name));
     press(app,state,INPUT_CLICK,0,0);
     press(app,state,INPUT_B,0,0);
-    MiniBombersGame *g=state;
+    PicoBombersGame *g=state;
     assert(shows(app,state,&screen,"TNT x2"));
     assert(shows(app,state,&screen,"Armor 0"));
     assert(shows(app,state,&screen,"Boots --"));
     press(app,state,INPUT_TOUCH,348,25);
     assert(shows(app,state,&screen,"TNT") && shows(app,state,&screen,"x2"));
     press(app,state,INPUT_B,0,0);
-    g->miner.kit=(MiniKit){.boots=1,.lantern=1,.armor=2,.cluster=4};
+    g->miner.kit=(PicoBombersKit){.boots=1,.lantern=1,.armor=2,.cluster=4};
     assert(shows(app,state,&screen,"Armor 2"));
     assert(shows(app,state,&screen,"Boots On") && shows(app,state,&screen,"Lamp On"));
     press(app,state,INPUT_TOUCH,348,25);
@@ -285,8 +287,8 @@ static void check_inventory(const Application *app,bool iso)
     press(app,state,INPUT_B,0,0);
     memset(g->enemies,0,sizeof(g->enemies));
     g->miner.player_x=g->miner.player_y=20;
-    g->tiles[20][20]=MINI_BOMBERS_FLOOR;
-    g->tiles[20][21]=MINI_BOMBERS_TREASURE;
+    g->tiles[20][20]=PICO_BOMBERS_FLOOR;
+    g->tiles[20][21]=PICO_BOMBERS_TREASURE;
     ctx.stick_x=1900;
     ctx.stick_y=iso ? 950 : 0;
     app->update(state,100);
@@ -309,14 +311,14 @@ static void check_weapons(const Application *app, bool iso, bool small)
         .analog_stick=!small};
     void *state=calloc(1,app->state_size);
     assert(app->start(state,&ctx));
-    MiniBombersGame *g=state;
+    PicoBombersGame *g=state;
     press(app,state,INPUT_CLICK,0,0);
     press(app,state,INPUT_B,0,0);
     g->level=4; // Flat first river basin for the TNT marker fixture.
     g->miner.player_x=g->miner.player_y=10;
     memset(g->revealed,255,sizeof(g->revealed));
     for (int y=6; y<=14; y++)
-        for (int x=6; x<=14; x++) g->tiles[y][x]=MINI_BOMBERS_FLOOR;
+        for (int x=6; x<=14; x++) g->tiles[y][x]=PICO_BOMBERS_FLOOR;
     if (small)
     {
         press(app,state,INPUT_CLICK,0,0);
@@ -377,7 +379,7 @@ static void check_weapons(const Application *app, bool iso, bool small)
             press(app,state,INPUT_A,0,0);
         }
         else press(app,state,INPUT_TOUCH,80,54+38*row);
-        assert(mini_has_remote(g)==(row==1));
+        assert(pb_has_remote(g)==(row==1));
     }
     assert(g->bombs[0].fuse_ms==1 && !g->miner.kit.remote);
     free(screen.pixels);
@@ -396,9 +398,9 @@ static void check_map(const Application *app, int w, int h)
     press(app,state,INPUT_A,0,0);
     press(app,state,INPUT_B,0,0);
     press(app,state,INPUT_A,0,0);
-    MiniBombersGame *g = state;
+    PicoBombersGame *g = state;
     assert(g->bombs[0].active);
-    const MiniBombersGame paused = *g;
+    const PicoBombersGame paused = *g;
     press(app,state,INPUT_B,0,0);
     assert(app->update(state,2000)==APP_RESULT_CONTINUE);
     assert(!memcmp(&paused,g,sizeof(paused)));
@@ -406,36 +408,36 @@ static void check_map(const Application *app, int w, int h)
     // Each entrance stays hidden until its own tile is explored. Its icon
     // stays identical through opening the door and collecting the chest.
     int gates=0;
-    for (int y=2; y<MINI_BOMBERS_ROWS; ++y)
-        for (int x=0; x<MINI_BOMBERS_COLUMNS-1; ++x)
+    for (int y=2; y<PICO_BOMBERS_ROWS; ++y)
+        for (int x=0; x<PICO_BOMBERS_COLUMNS-1; ++x)
         {
-            if (g->tiles[y][x]!=MINI_BOMBERS_CRACK) continue;
+            if (g->tiles[y][x]!=PICO_BOMBERS_CRACK) continue;
             gates++;
-            const bool iso=app==&mini_bombers_iso_application;
+            const bool iso=app==&pico_bombers_iso_application;
             const int cx=87*k+(iso ? (x-y-16)*k : (3*x+1)*k/2-72*k);
             const int cy=(h-21*k)/2+(iso ? (x+y)*k/2 : (5*y+2)*k/4)-40*k;
             const int post=cy*w+cx-3*k;
             const uint16_t orange=__builtin_bswap16(0xfb84);
-            assert(!mini_bombers_game_is_revealed(g,x,y));
+            assert(!pico_bombers_game_is_revealed(g,x,y));
             app->render(state,&screen);
             assert(screen.pixels[post]!=orange && screen.pixels[post+6*k]!=orange);
             memcpy(before,screen.pixels,bytes);
-            g->tiles[y][x]=MINI_BOMBERS_FLOOR;
+            g->tiles[y][x]=PICO_BOMBERS_FLOOR;
             app->render(state,&screen);
             assert(!memcmp(before,screen.pixels,bytes));
 
-            g->tiles[y][x]=MINI_BOMBERS_CRACK;
-            const int door=y*MINI_BOMBERS_COLUMNS+x;
+            g->tiles[y][x]=PICO_BOMBERS_CRACK;
+            const int door=y*PICO_BOMBERS_COLUMNS+x;
             g->revealed[door/8] |= 1u << (door%8);
             app->render(state,&screen);
             assert(screen.pixels[post]==orange && screen.pixels[post+6*k]==orange);
             memcpy(before,screen.pixels,bytes);
-            g->tiles[y][x]=MINI_BOMBERS_FLOOR;
-            const int chest=(y-2)*MINI_BOMBERS_COLUMNS+x+1;
+            g->tiles[y][x]=PICO_BOMBERS_FLOOR;
+            const int chest=(y-2)*PICO_BOMBERS_COLUMNS+x+1;
             g->revealed[chest/8] |= 1u << (chest%8);
             for (int taken=0; taken<2; ++taken)
             {
-                g->tiles[y-2][x+1]=taken ? MINI_BOMBERS_FLOOR : MINI_BOMBERS_RELIC;
+                g->tiles[y-2][x+1]=taken ? PICO_BOMBERS_FLOOR : PICO_BOMBERS_RELIC;
                 app->render(state,&screen);
                 for (int j=-4*k; j<=4*k; ++j)
                 {
@@ -449,20 +451,20 @@ static void check_map(const Application *app, int w, int h)
     assert(gates==2);
     // Other unknown tiles are indistinguishable and dug-out exits appear only
     // after discovery. A buried exit is the same colour as ordinary dirt.
-    const int cell = 25*MINI_BOMBERS_COLUMNS+40;
+    const int cell = 25*PICO_BOMBERS_COLUMNS+40;
     for (int known=0; known<2; known++)
     {
         if (known) g->revealed[cell/8] |= 1u << (cell%8);
-        g->tiles[25][40] = MINI_BOMBERS_DIRT;
+        g->tiles[25][40] = PICO_BOMBERS_DIRT;
         app->render(state,&screen);
         memcpy(before,screen.pixels,bytes);
-        g->tiles[25][40] = MINI_BOMBERS_HIDDEN_EXIT;
+        g->tiles[25][40] = PICO_BOMBERS_HIDDEN_EXIT;
         app->render(state,&screen);
         assert(!memcmp(before,screen.pixels,bytes));
-        g->tiles[25][40] = MINI_BOMBERS_OPEN_EXIT;
+        g->tiles[25][40] = PICO_BOMBERS_OPEN_EXIT;
         app->render(state,&screen);
         assert((memcmp(before,screen.pixels,bytes)!=0)==known);
-        g->tiles[25][40] = MINI_BOMBERS_BRIDGE;
+        g->tiles[25][40] = PICO_BOMBERS_BRIDGE;
         app->render(state,&screen);
         assert((memcmp(before,screen.pixels,bytes)!=0)==known);
     }
@@ -501,7 +503,7 @@ static void exchange(const uint8_t *out, PeerSnapshot *in, bool urgent)
 // The display primitives store RGB565 in wire order, even on the host.
 static void check_ally_pointer(const Application *app, void *state, DisplaySurface *screen, bool iso)
 {
-    MiniBombersGame *g = state;
+    PicoBombersGame *g = state;
     const uint16_t tint = g->partner.id ? 0x36bf : 0xfa46;
     const int hud = screen->height >= 300 ? 40 : 27;
     const int width = screen->width, height = screen->height;
@@ -562,10 +564,10 @@ static void check_ally_pointer(const Application *app, void *state, DisplaySurfa
 // The same world position must project to exactly the same screen pixels.
 static void check_ally_height(void)
 {
-    const Application *app = &mini_bombers_iso_application;
+    const Application *app = &pico_bombers_iso_application;
     void *state = calloc(1,app->state_size);
-    assert(mini_bombers_prepare_benchmark(state,app->state_size));
-    MiniBombersGame *g = state;
+    assert(pico_bombers_prepare_benchmark(state,app->state_size));
+    PicoBombersGame *g = state;
     memset(g->revealed,0,sizeof(g->revealed));
     g->miner.player_x = 5;
     g->miner.player_y = 5;
@@ -604,17 +606,17 @@ static void check_pocket_menu(const Application *app)
     AppContext ctx={.network=&net,.display_width=240,.display_height=135};
     void *state=calloc(1,app->state_size);
     DisplaySurface screen={calloc(240*135,2),240,135};
-    MiniBombersStats stats;
+    PicoBombersStats stats;
     assert(app->start(state,&ctx));
     for (int i=0; i<5; i++)
     {
         app->render(state,&screen);
         assert(press(app,state,INPUT_DOWN,0,0)==APP_RESULT_REDRAW);
-        assert(!mini_bombers_stats(state,&stats));
+        assert(!pico_bombers_stats(state,&stats));
     }
     assert(press(app,state,INPUT_LEFT,0,0)==APP_RESULT_CONTINUE);
     press(app,state,INPUT_A,0,0);
-    assert(mini_bombers_stats(state,&stats) && stats.host);
+    assert(pico_bombers_stats(state,&stats) && stats.host);
     app->render(state,&screen);
     press(app,state,INPUT_B,0,0);
     assert(press(app,state,INPUT_RIGHT,0,0)==APP_RESULT_CONTINUE);
@@ -622,10 +624,10 @@ static void check_pocket_menu(const Application *app)
     press(app,state,INPUT_DOWN,0,0);
     press(app,state,INPUT_CLICK,0,0);
     app->render(state,&screen);
-    assert(mini_bombers_stats(state,&stats) && !stats.host);
+    assert(pico_bombers_stats(state,&stats) && !stats.host);
     assert(starts==stops+1);
     press(app,state,INPUT_B,0,0);
-    assert(!mini_bombers_stats(state,&stats));
+    assert(!pico_bombers_stats(state,&stats));
     press(app,state,INPUT_A,0,0);
     app->render(state,&screen);
     press(app,state,INPUT_B,0,0);
@@ -640,7 +642,7 @@ static void check_pocket_menu(const Application *app)
     press(app,state,INPUT_B,0,0);
     press(app,state,INPUT_B,0,0);
     press(app,state,INPUT_A,0,0);
-    assert(((MiniBombersGame *)state)->bombs[0].active);
+    assert(((PicoBombersGame *)state)->bombs[0].active);
     app->stop(state);
     free(screen.pixels);
     free(state);
@@ -651,7 +653,7 @@ static void check_coop(bool digital_guest)
     const NetworkServiceApi net = {.peer_start=start_peer,.peer_stop=stop_peer,.peer_exchange=exchange};
     AppContext context = {.network=&net,.analog_stick=true,.display_width=480,.display_height=320};
     AppContext pocket={.network=&net,.display_width=240,.display_height=135};
-    const Application *apps[] = {&mini_bombers_application,&mini_bombers_iso_application};
+    const Application *apps[] = {&pico_bombers_application,&pico_bombers_iso_application};
     void *states[2];
     DisplaySurface screen = {calloc(480*320,sizeof(uint16_t)),480,320};
     for (int i=0;i<2;i++)
@@ -693,17 +695,17 @@ static void check_coop(bool digital_guest)
             if (tick==28 && current==1) press(app,state,INPUT_B,0,0);
             if (tick>=28 && tick<40 && current==1)
             {
-                MiniBombersStats stats;
-                assert(mini_bombers_stats(state,&stats) && !strcmp(stats.phase,"map"));
+                PicoBombersStats stats;
+                assert(pico_bombers_stats(state,&stats) && !strcmp(stats.phase,"map"));
                 context.stick_x = 1900;
             }
             else context.stick_x = 0;
             if (tick==40 && current==1) press(app,state,INPUT_B,0,0);
             if (tick==3)
             {
-                MiniBombersStats stats;
-                assert(mini_bombers_stats(state,&stats) && !strcmp(stats.phase,"shop"));
-                assert(((MiniBombersGame *)state)->cash==500);
+                PicoBombersStats stats;
+                assert(pico_bombers_stats(state,&stats) && !strcmp(stats.phase,"shop"));
+                assert(((PicoBombersGame *)state)->cash==500);
             }
             if (tick==15)
             {
@@ -727,9 +729,9 @@ static void check_coop(bool digital_guest)
                 if (captured)
                 {
                     assert(!app->capture_render(state,snapshot,app->state_size-1));
-                    const MiniBombersGame *copy = (const MiniBombersGame *)snapshot;
+                    const PicoBombersGame *copy = (const PicoBombersGame *)snapshot;
                     assert(!copy->random_context && !copy->random_source);
-                    MiniBombersGame *live = state;
+                    PicoBombersGame *live = state;
                     const int x = live->miner.player_x;
                     live->miner.player_x++;
                     assert(copy->miner.player_x==x);
@@ -743,7 +745,7 @@ static void check_coop(bool digital_guest)
                 // Both miners stand on bombs. Removing them must change
                 // pixels outside the ground tiles, above the ISO miner or
                 // beside the top-down miner near the HUD.
-                MiniBombersGame *g = state;
+                PicoBombersGame *g = state;
                 assert(g->bombs[0].active && g->bombs[1].active);
                 uint16_t *before = malloc(480*320*sizeof(*before));
                 memcpy(before,screen.pixels,480*320*sizeof(*before));
@@ -766,7 +768,7 @@ static void check_coop(bool digital_guest)
     }
     for (int i=0;i<2;i++)
     {
-        const MiniBombersGame *game = states[i];
+        const PicoBombersGame *game = states[i];
         assert(game->coop && game->miner.id==i && game->lives==4 && game->blast_radius==3);
         check_ally_pointer(apps[i],states[i],&screen,i==1);
         DisplaySurface small = {screen.pixels,240,160};
@@ -797,11 +799,11 @@ static void check_cave_view(const Application *app, int width, int height)
     assert(app->start(state,&context));
     press(app,state,INPUT_A,0,0);
     press(app,state,INPUT_B,0,0);
-    MiniBombersGame *g=state;
+    PicoBombersGame *g=state;
     int x=0,y=0;
-    for (int row=1; row<MINI_BOMBERS_ROWS-1 && !x; row++)
-        for (int col=1; col<MINI_BOMBERS_COLUMNS-1; col++)
-            if (g->tiles[row][col]==MINI_BOMBERS_CRACK) { x=col; y=row; break; }
+    for (int row=1; row<PICO_BOMBERS_ROWS-1 && !x; row++)
+        for (int col=1; col<PICO_BOMBERS_COLUMNS-1; col++)
+            if (g->tiles[row][col]==PICO_BOMBERS_CRACK) { x=col; y=row; break; }
     assert(x && y);
     const int pixels=width*height;
     DisplaySurface full={calloc(pixels,2),width,height};
@@ -809,7 +811,7 @@ static void check_cave_view(const Application *app, int width, int height)
     g->miner.player_x=x-1;
     g->miner.player_y=y;
     memset(g->revealed,0,sizeof(g->revealed));
-    assert(mini_bombers_game_move(g,MINI_BOMBERS_DIRECTION_RIGHT));
+    assert(pico_bombers_game_move(g,PICO_BOMBERS_DIRECTION_RIGHT));
     // The camera crosses the room, then clips it at either edge.
     for (int i=-1; i<=5; i++)
     {
@@ -832,7 +834,7 @@ static void check_cave_view(const Application *app, int width, int height)
     g->partner.id=1;
     g->partner.player_x=x+1;
     g->partner.player_y=y-2;
-    MiniBombersGame original=*g;
+    PicoBombersGame original=*g;
     app->render(state,&full);
     assert(!memcmp(&original,g,sizeof(original)));
     g->partner.player_x=x+2;
@@ -840,28 +842,28 @@ static void check_cave_view(const Application *app, int width, int height)
     assert(!memcmp(full.pixels,fenced.pixels,pixels*2));
     g->coop=false;
     app->render(state,&full);
-    for (int j=1; j<=MINI_BOMBERS_CAVE_DEPTH; j++)
-        for (int i=-MINI_BOMBERS_CAVE_HALF_WIDTH; i<=MINI_BOMBERS_CAVE_HALF_WIDTH; i++)
-            g->tiles[y-j][x+1+i]=MINI_BOMBERS_SEALED;
+    for (int j=1; j<=PICO_BOMBERS_CAVE_DEPTH; j++)
+        for (int i=-PICO_BOMBERS_CAVE_HALF_WIDTH; i<=PICO_BOMBERS_CAVE_HALF_WIDTH; i++)
+            g->tiles[y-j][x+1+i]=PICO_BOMBERS_SEALED;
     app->render(state,&fenced);
     assert(!memcmp(full.pixels,fenced.pixels,pixels*2));
     *g=original;
     // After looting the chest, walk in, out and back in. The far colony
     // affects the picture only while the local miner is under the roof.
-    g->tiles[y-2][x+1]=MINI_BOMBERS_FLOOR;
-    assert(g->tiles[y-1][x+3]==MINI_BOMBERS_FUNGUS);
+    g->tiles[y-2][x+1]=PICO_BOMBERS_FLOOR;
+    assert(g->tiles[y-1][x+3]==PICO_BOMBERS_FUNGUS);
     for (int step=0; step<5; step++)
     {
         const bool inside=step%2;
-        if (step) assert(mini_bombers_game_move(g,inside ?
-            MINI_BOMBERS_DIRECTION_RIGHT : MINI_BOMBERS_DIRECTION_LEFT));
+        if (step) assert(pico_bombers_game_move(g,inside ?
+            PICO_BOMBERS_DIRECTION_RIGHT : PICO_BOMBERS_DIRECTION_LEFT));
         app->render(state,&full);
-        g->tiles[y-1][x+3]=MINI_BOMBERS_FLOOR;
+        g->tiles[y-1][x+3]=PICO_BOMBERS_FLOOR;
         app->render(state,&fenced);
         int changed=0;
         for (int j=0; j<pixels; j++) changed+=fenced.pixels[j]!=full.pixels[j];
         assert(inside ? changed>=12 : changed==0);
-        g->tiles[y-1][x+3]=MINI_BOMBERS_FUNGUS;
+        g->tiles[y-1][x+3]=PICO_BOMBERS_FUNGUS;
     }
     free(full.pixels);
     free(fenced.pixels);
@@ -870,10 +872,10 @@ static void check_cave_view(const Application *app, int width, int height)
 
 static void check_row_ownership(unsigned width, unsigned height)
 {
-    const Application *views[] = {&mini_bombers_application,&mini_bombers_iso_application};
+    const Application *views[] = {&pico_bombers_application,&pico_bombers_iso_application};
     max_align_t snapshot[8192/sizeof(max_align_t)];
-    assert(mini_bombers_prepare_benchmark(snapshot,sizeof(snapshot)));
-    MiniBombersGame *g = (void *)snapshot;
+    assert(pico_bombers_prepare_benchmark(snapshot,sizeof(snapshot)));
+    PicoBombersGame *g = (void *)snapshot;
     const unsigned pixels = width*height;
     DisplaySurface full = {calloc(pixels,2),width,height};
     fenced = (DisplaySurface){calloc(pixels,2),width,height};
@@ -888,18 +890,18 @@ static void check_row_ownership(unsigned width, unsigned height)
         g->partner = g->miner;
         g->partner.id = 1;
         g->partner.player_x++;
-        g->bombs[0] = (MiniBombersBomb){400,g->miner.player_x,g->miner.player_y,true,0};
+        g->bombs[0] = (PicoBombersBomb){400,g->miner.player_x,g->miner.player_y,true,0};
         // Exercise scorch clipping and row ownership at viewport edges.
         for (int dy=-8; dy<=8; dy+=2)
             for (int dx=-10; dx<=10; dx+=2)
             {
                 const int x=g->miner.player_x+dx, y=g->miner.player_y+dy;
-                if (x<=0 || x>=MINI_BOMBERS_COLUMNS-1 || y<=0 || y>=MINI_BOMBERS_ROWS-1) continue;
-                g->tiles[y][x]=(dx ? MINI_BOMBERS_BARE : MINI_BOMBERS_CHARRED_LOGS) |
-                    ((n%7+1)*MINI_BOMBERS_SCORCH_STEP);
+                if (x<=0 || x>=PICO_BOMBERS_COLUMNS-1 || y<=0 || y>=PICO_BOMBERS_ROWS-1) continue;
+                g->tiles[y][x]=(dx ? PICO_BOMBERS_BARE : PICO_BOMBERS_CHARRED_LOGS) |
+                    ((n%7+1)*PICO_BOMBERS_SCORCH_STEP);
             }
         g->flame_count = 1;
-        g->flames[0] = (MiniBombersFlame){g->miner.player_y*MINI_BOMBERS_COLUMNS+g->miner.player_x,3};
+        g->flames[0] = (PicoBombersFlame){g->miner.player_y*PICO_BOMBERS_COLUMNS+g->miner.player_x,3};
         for (int i=0; i<2; i++)
         {
             released = 0;
@@ -921,22 +923,22 @@ static void check_exit_clue(const Application *app, int w, int h)
     assert(app->start(state,&context));
     press(app,state,INPUT_A,0,0);
     press(app,state,INPUT_B,0,0);
-    MiniBombersGame *g=state;
-    memset(g->tiles,MINI_BOMBERS_FLOOR,sizeof(g->tiles));
+    PicoBombersGame *g=state;
+    memset(g->tiles,PICO_BOMBERS_FLOOR,sizeof(g->tiles));
     memset(g->enemies,0,sizeof(g->enemies));
     memset(g->revealed,0,sizeof(g->revealed));
     g->miner.player_x=38;
     g->miner.player_y=g->exit_y=25;
     g->exit_x=40;
-    const int cell=25*MINI_BOMBERS_COLUMNS+40;
+    const int cell=25*PICO_BOMBERS_COLUMNS+40;
     const int bytes=w*h*2;
     DisplaySurface a={calloc(w*h,2),w,h}, b={calloc(w*h,2),w,h};
     for (int known=0;known<2;++known)
     {
         if (known) g->revealed[cell/8]|=1u<<(cell%8);
-        g->tiles[25][40]=MINI_BOMBERS_DIRT;
+        g->tiles[25][40]=PICO_BOMBERS_DIRT;
         app->render(state,&a);
-        g->tiles[25][40]=MINI_BOMBERS_HIDDEN_EXIT;
+        g->tiles[25][40]=PICO_BOMBERS_HIDDEN_EXIT;
         app->render(state,&b);
         int changed=0;
         for (int i=0;i<w*h;i++) changed+=a.pixels[i]!=b.pixels[i];
@@ -945,8 +947,8 @@ static void check_exit_clue(const Application *app, int w, int h)
     // The survey still reveals the full marker without opening the exit.
     g->gems=24;
     app->render(state,&a);
-    assert(g->tiles[25][40]==MINI_BOMBERS_HIDDEN_EXIT && memcmp(a.pixels,b.pixels,bytes));
-    g->tiles[25][40]=MINI_BOMBERS_OPEN_EXIT;
+    assert(g->tiles[25][40]==PICO_BOMBERS_HIDDEN_EXIT && memcmp(a.pixels,b.pixels,bytes));
+    g->tiles[25][40]=PICO_BOMBERS_OPEN_EXIT;
     app->render(state,&b);
     assert(!memcmp(a.pixels,b.pixels,bytes));
     free(a.pixels);
@@ -961,29 +963,29 @@ static void check_scorch_fade(const Application *app, int w, int h)
     assert(app->start(state,&context));
     press(app,state,INPUT_A,0,0);
     press(app,state,INPUT_B,0,0);
-    MiniBombersGame *g = state;
-    memset(g->tiles,MINI_BOMBERS_FLOOR,sizeof(g->tiles));
+    PicoBombersGame *g = state;
+    memset(g->tiles,PICO_BOMBERS_FLOOR,sizeof(g->tiles));
     memset(g->enemies,0,sizeof(g->enemies));
     memset(g->revealed,255,sizeof(g->revealed));
     g->miner.player_x=29;
     g->miner.player_y=25;
-    g->tiles[25][32]=MINI_BOMBERS_CAMPFIRE;
-    g->tiles[25][33]=MINI_BOMBERS_FUNGUS;
-    g->tiles[24][32]=MINI_BOMBERS_MARSH;
-    g->bombs[0]=(MiniBombersBomb){1,32,25,true,0};
-    mini_bombers_game_update(g,1);
-    mini_bombers_game_update(g,400);
+    g->tiles[25][32]=PICO_BOMBERS_CAMPFIRE;
+    g->tiles[25][33]=PICO_BOMBERS_FUNGUS;
+    g->tiles[24][32]=PICO_BOMBERS_MARSH;
+    g->bombs[0]=(PicoBombersBomb){1,32,25,true,0};
+    pico_bombers_game_update(g,1);
+    pico_bombers_game_update(g,400);
     DisplaySurface fresh={calloc(w*h,2),w,h}, faded={calloc(w*h,2),w,h};
     assert(!app_render_frame(app,state,&fresh,NULL));
     press(app,state,INPUT_B,0,0);
     app->update(state,7000);
-    assert(mini_bombers_scorch(g->tiles[25][32])==7);
+    assert(pico_bombers_scorch(g->tiles[25][32])==7);
     press(app,state,INPUT_B,0,0);
-    mini_bombers_game_update(g,6000);
+    pico_bombers_game_update(g,6000);
     assert(!app_render_frame(app,state,&faded,NULL));
     assert(memcmp(fresh.pixels,faded.pixels,w*h*2));
     // The logs remain visible after the temporary soot is gone.
-    g->tiles[25][32]=MINI_BOMBERS_BARE;
+    g->tiles[25][32]=PICO_BOMBERS_BARE;
     app->render(state,&fresh);
     assert(memcmp(fresh.pixels,faded.pixels,w*h*2));
     free(fresh.pixels);
@@ -997,7 +999,7 @@ static void check_explosion_led(const Application *app)
     AppContext context = {.display_width=480,.display_height=320};
     void *state = calloc(1,app->state_size);
     assert(app->start(state,&context));
-    MiniBombersGame *g = state;
+    PicoBombersGame *g = state;
     const InputEvent ok = {.button=INPUT_CLICK,.action=INPUT_PRESSED};
     const InputEvent back = {.button=INPUT_B,.action=INPUT_PRESSED};
     assert(!app_render_frame(app,state,&surface,NULL)); // Help.
@@ -1007,7 +1009,7 @@ static void check_explosion_led(const Application *app)
     assert(!app_render_frame(app,state,&surface,NULL));
     app->handle_event(state,&ok);
     assert(!app_render_frame(app,state,&surface,NULL)); // Burning fuse.
-    mini_bombers_game_update(g,g->bomb_fuse_ms);
+    pico_bombers_game_update(g,g->bomb_fuse_ms);
     const uint32_t flash = app_render_frame(app,state,&surface,NULL);
     assert(flash==0x281804); // Half-power peak on the EP-0172 RGB LED.
     app->handle_event(state,&back);
@@ -1015,24 +1017,24 @@ static void check_explosion_led(const Application *app)
     app->handle_event(state,&back);
     assert(app_render_frame(app,state,&surface,NULL)==flash);
     uint32_t previous=flash;
-    for (int i=1; i<=MINI_BOMBERS_FLAME_TICKS; i++)
+    for (int i=1; i<=PICO_BOMBERS_FLAME_TICKS; i++)
     {
-        mini_bombers_game_update(g,90);
+        pico_bombers_game_update(g,90);
         const uint32_t rgb=app_render_frame(app,state,&surface,NULL);
-        assert(rgb < previous && (rgb!=0)==(i<MINI_BOMBERS_FLAME_TICKS));
+        assert(rgb < previous && (rgb!=0)==(i<PICO_BOMBERS_FLAME_TICKS));
         previous=rgb;
     }
     g->miner.player_x=g->miner.player_y=1;
     // A distant explosion in a fully explored mine stays dark locally.
     memset(g->revealed,255,sizeof(g->revealed));
     g->flame_count=1;
-    g->flames[0]=(MiniBombersFlame){55*MINI_BOMBERS_COLUMNS+85,4};
+    g->flames[0]=(PicoBombersFlame){55*PICO_BOMBERS_COLUMNS+85,4};
     assert(!app_render_frame(app,state,&surface,NULL));
     g->flame_count=3;
-    g->flames[1]=(MiniBombersFlame){MINI_BOMBERS_COLUMNS+1,1};
-    g->flames[2]=(MiniBombersFlame){MINI_BOMBERS_COLUMNS+2,4};
+    g->flames[1]=(PicoBombersFlame){PICO_BOMBERS_COLUMNS+1,1};
+    g->flames[2]=(PicoBombersFlame){PICO_BOMBERS_COLUMNS+2,4};
     assert(app_render_frame(app,state,&surface,NULL)==flash);
-    g->status=MINI_BOMBERS_LOST;
+    g->status=PICO_BOMBERS_LOST;
     assert(!app_render_frame(app,state,&surface,NULL));
     free(state);
     free(surface.pixels);
@@ -1042,8 +1044,8 @@ static void check_resume_team(void)
 {
     const NetworkServiceApi net={.peer_start=start_peer,.peer_stop=stop_peer,.peer_exchange=exchange};
     AppContext ctx={.network=&net,.display_width=480,.display_height=320,.analog_stick=true};
-    const Application *app=&mini_bombers_iso_application;
-    MiniBombersGame *g[2];
+    const Application *app=&pico_bombers_iso_application;
+    PicoBombersGame *g[2];
     saves[1]=(MineSave){.cash=881,.lives=3,.radius=4,.capacity=3,.fuse_ms=1250,.level=6,.region=1};
     // Six choices with both saves present. Reach the bottom from Continue,
     // go back, then cancel host setup without starting a radio session.
@@ -1063,7 +1065,7 @@ static void check_resume_team(void)
     assert(press(app,state,INPUT_B,0,0)==APP_RESULT_REDRAW);
     press(app,state,INPUT_UP,0,0); // Back from host focuses Host, one above is New Game.
     press(app,state,INPUT_A,0,0);
-    assert(starts==sessions && ((MiniBombersGame *)state)->level==1);
+    assert(starts==sessions && ((PicoBombersGame *)state)->level==1);
     app->stop(state);
     free(screen.pixels);
     free(state);
@@ -1087,8 +1089,8 @@ static void check_resume_team(void)
         assert(g[i]->coop && g[i]->level==6 && g[i]->cash==881 && g[i]->lives==3 &&
             g[i]->blast_radius==4 && g[i]->bomb_fuse_ms==1250 && g[i]->bomb_capacity==3);
         g[i]->boss_hp=0;
-        MiniBombersMiner *host=i ? &g[i]->partner : &g[i]->miner;
-        g[i]->tiles[host->player_y][host->player_x]=MINI_BOMBERS_OPEN_EXIT;
+        PicoBombersMiner *host=i ? &g[i]->partner : &g[i]->miner;
+        g[i]->tiles[host->player_y][host->player_x]=PICO_BOMBERS_OPEN_EXIT;
     }
     current=0;
     press(app,g[0],INPUT_CLICK,0,0);
@@ -1112,32 +1114,32 @@ int main(void)
 {
     for (int small=0; small<2; small++)
     {
-        check_weapons(&mini_bombers_application,false,small);
-        check_weapons(&mini_bombers_iso_application,true,small);
+        check_weapons(&pico_bombers_application,false,small);
+        check_weapons(&pico_bombers_iso_application,true,small);
     }
-    check_inventory(&mini_bombers_application,false);
-    check_inventory(&mini_bombers_iso_application,true);
-    check_explosion_led(&mini_bombers_application);
-    check_explosion_led(&mini_bombers_iso_application);
+    check_inventory(&pico_bombers_application,false);
+    check_inventory(&pico_bombers_iso_application,true);
+    check_explosion_led(&pico_bombers_application);
+    check_explosion_led(&pico_bombers_iso_application);
     const int sizes[][2] = {{480,320},{240,135},{240,160},{240,240}};
     for (int i=0; i<4; i++)
     {
-        check_exit_clue(&mini_bombers_application,sizes[i][0],sizes[i][1]);
-        check_exit_clue(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
-        check_scorch_fade(&mini_bombers_application,sizes[i][0],sizes[i][1]);
-        check_scorch_fade(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
-        check_cave_view(&mini_bombers_application,sizes[i][0],sizes[i][1]);
-        check_cave_view(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
-        check_map(&mini_bombers_application,sizes[i][0],sizes[i][1]);
-        check_map(&mini_bombers_iso_application,sizes[i][0],sizes[i][1]);
+        check_exit_clue(&pico_bombers_application,sizes[i][0],sizes[i][1]);
+        check_exit_clue(&pico_bombers_iso_application,sizes[i][0],sizes[i][1]);
+        check_scorch_fade(&pico_bombers_application,sizes[i][0],sizes[i][1]);
+        check_scorch_fade(&pico_bombers_iso_application,sizes[i][0],sizes[i][1]);
+        check_cave_view(&pico_bombers_application,sizes[i][0],sizes[i][1]);
+        check_cave_view(&pico_bombers_iso_application,sizes[i][0],sizes[i][1]);
+        check_map(&pico_bombers_application,sizes[i][0],sizes[i][1]);
+        check_map(&pico_bombers_iso_application,sizes[i][0],sizes[i][1]);
     }
     check_row_ownership(480,320);
     check_row_ownership(240,135);
-    check_pairing(&mini_bombers_application);
-    check_pairing(&mini_bombers_iso_application);
+    check_pairing(&pico_bombers_application);
+    check_pairing(&pico_bombers_iso_application);
     assert(starts == 4);
-    check_pocket_menu(&mini_bombers_application);
-    check_pocket_menu(&mini_bombers_iso_application);
+    check_pocket_menu(&pico_bombers_application);
+    check_pocket_menu(&pico_bombers_iso_application);
     check_coop(false);
     check_coop(true);
     check_ally_height();
@@ -1146,30 +1148,30 @@ int main(void)
     check_views(240, 135);
     check_views(240, 240);
     // Clearing the first guardian unlocks region two in both projections.
-    const Application *solo=&mini_bombers_iso_application;
+    const Application *solo=&pico_bombers_iso_application;
     AppContext ctx={.display_width=480,.display_height=320,.analog_stick=true};
     void *state=calloc(1,solo->state_size);
     assert(solo->start(state,&ctx));
     press(solo,state,INPUT_CLICK,0,0);
     press(solo,state,INPUT_B,0,0);
-    MiniBombersGame *game=state;
-    mini_bombers_game_start_level(game,3);
+    PicoBombersGame *game=state;
+    pico_bombers_game_start_level(game,3);
     game->lives=1;
     game->boss_hp=0;
     game->cash=1234;
-    game->miner.kit=(MiniKit){.boots=1,.remote=2,.extra_tnt=3};
+    game->miner.kit=(PicoBombersKit){.boots=1,.remote=2,.extra_tnt=3};
     game->blast_radius=3;
     game->bomb_capacity=2;
     game->bomb_fuse_ms=1000;
-    game->tiles[game->miner.player_y][game->miner.player_x]=MINI_BOMBERS_OPEN_EXIT;
+    game->tiles[game->miner.player_y][game->miner.player_x]=PICO_BOMBERS_OPEN_EXIT;
     press(solo,state,INPUT_CLICK,0,0);
-    assert(game->status==MINI_BOMBERS_WON && saves[0].level==4 && saves[0].lives==2);
+    assert(game->status==PICO_BOMBERS_WON && saves[0].level==4 && saves[0].lives==2);
     assert(writes[0]==1 && !writes[1]);
     solo->update(state,40);
     press(solo,state,INPUT_CLICK,0,0);
     assert(writes[0]==1 && game->level==4 && game->lives==2);
     solo->stop(state);
-    solo=&mini_bombers_application;
+    solo=&pico_bombers_application;
     memset(state,0,solo->state_size);
     assert(solo->start(state,&ctx));
     press(solo,state,INPUT_TOUCH,80,80);
@@ -1198,26 +1200,26 @@ int main(void)
     assert(solo->start(state,&ctx));
     press(solo,state,INPUT_CLICK,0,0);
     press(solo,state,INPUT_B,0,0);
-    mini_bombers_game_start_level(game,MINI_MINES);
+    pico_bombers_game_start_level(game,PB_MINES);
     game->boss_hp=0;
-    game->tiles[game->miner.player_y][game->miner.player_x]=MINI_BOMBERS_OPEN_EXIT;
+    game->tiles[game->miner.player_y][game->miner.player_x]=PICO_BOMBERS_OPEN_EXIT;
     press(solo,state,INPUT_TOUCH,460,10);
-    assert(game->status==MINI_BOMBERS_WON && saves[0].level==0 &&
-        saves[0].region==MINI_REGIONS-1 && saves[1].level==7);
+    assert(game->status==PICO_BOMBERS_WON && saves[0].level==0 &&
+        saves[0].region==PB_REGIONS-1 && saves[1].level==7);
     assert(solo->start(state,&ctx));
     press(solo,state,INPUT_CLICK,0,0);
     assert(game->level==1 && game->cash==500);
     press(solo,state,INPUT_B,0,0);
-    game->tiles[game->miner.player_y][game->miner.player_x]=MINI_BOMBERS_OPEN_EXIT;
+    game->tiles[game->miner.player_y][game->miner.player_x]=PICO_BOMBERS_OPEN_EXIT;
     press(solo,state,INPUT_CLICK,0,0);
-    assert(saves[0].level==2 && saves[0].region==MINI_REGIONS-1);
+    assert(saves[0].level==2 && saves[0].region==PB_REGIONS-1);
     solo->stop(state);
     free(state);
     max_align_t snapshot[8192/sizeof(max_align_t)];
-    assert(!mini_bombers_prepare_benchmark(snapshot,1));
-    assert(mini_bombers_prepare_benchmark(snapshot,sizeof(snapshot)));
+    assert(!pico_bombers_prepare_benchmark(snapshot,1));
+    assert(pico_bombers_prepare_benchmark(snapshot,sizeof(snapshot)));
     DisplaySurface screen = {calloc(480*320,sizeof(uint16_t)),480,320};
-    mini_bombers_iso_application.render(snapshot,&screen);
+    pico_bombers_iso_application.render(snapshot,&screen);
     free(screen.pixels);
     return 0;
 }

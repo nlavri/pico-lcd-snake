@@ -1,8 +1,8 @@
 #include "app_registry.h"
 
 #include "calculator_app.h"
-#if APP_ENABLE_MINI_BOMBERS
-#include "mini_bombers_app.h"
+#if APP_ENABLE_PICO_BOMBERS
+#include "pico_bombers_app.h"
 #endif
 #if APP_ENABLE_PLATFORMER
 #include "platformer_demo_app.h"
@@ -17,9 +17,9 @@
 
 const Application *const application_registry[] = {
     &snake_application,
-#if APP_ENABLE_MINI_BOMBERS
-    &mini_bombers_application,
-    &mini_bombers_iso_application,
+#if APP_ENABLE_PICO_BOMBERS
+    &pico_bombers_application,
+    &pico_bombers_iso_application,
 #endif
 #if APP_ENABLE_PLATFORMER
     &platformer_demo_application,

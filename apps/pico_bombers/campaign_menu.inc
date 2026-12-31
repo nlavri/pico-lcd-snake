@@ -7,11 +7,11 @@ static MineSave load_profile(bool coop)
 {
 #if !APP_COOP_SELFTEST
     MineSave save;
-    if (platform_mine_load(coop,&save) && save.level<=MINI_MINES &&
-        save.region<MINI_REGIONS && save.lives && save.lives<=(coop ? 6 : 3) &&
-        save.radius>=2 && save.radius<=MINI_BOMBERS_MAX_RANGE &&
-        save.capacity>=(coop ? 2 : 1) && save.capacity<=MINI_BOMBERS_MAX_CAPACITY &&
-        save.fuse_ms>=mini_minimum_fuse(save.radius) && save.fuse_ms<=1500 &&
+    if (platform_mine_load(coop,&save) && save.level<=PB_MINES &&
+        save.region<PB_REGIONS && save.lives && save.lives<=(coop ? 6 : 3) &&
+        save.radius>=2 && save.radius<=PICO_BOMBERS_MAX_RANGE &&
+        save.capacity>=(coop ? 2 : 1) && save.capacity<=PICO_BOMBERS_MAX_CAPACITY &&
+        save.fuse_ms>=pb_minimum_fuse(save.radius) && save.fuse_ms<=1500 &&
         save.fuse_ms%250==0) return save;
 #else
     (void)coop;
@@ -19,43 +19,43 @@ static MineSave load_profile(bool coop)
     return (MineSave){0};
 }
 
-static void select_profile(MiniBombersAppState *s, bool coop)
+static void select_profile(PicoBombersAppState *s, bool coop)
 {
     s->hosting=coop;
     s->profile=load_profile(coop);
     s->unlocked=s->profile.region;
 #if !APP_COOP_SELFTEST
     const uint8_t legacy=platform_mine_region();
-    if (legacy<MINI_REGIONS && legacy>s->unlocked) s->unlocked=legacy;
+    if (legacy<PB_REGIONS && legacy>s->unlocked) s->unlocked=legacy;
 #endif
     s->start_page=START_RUN;
     s->cursor=s->profile.level ? RUN_CONTINUE : RUN_NEW;
 }
 
-static void checkpoint_win(MiniBombersAppState *s)
+static void checkpoint_win(PicoBombersAppState *s)
 {
 #if !APP_COOP_SELFTEST
-    const MiniBombersGame *g=&s->game;
-    if (g->status!=MINI_BOMBERS_WON || s->saved_win) return;
+    const PicoBombersGame *g=&s->game;
+    if (g->status!=PICO_BOMBERS_WON || s->saved_win) return;
     s->saved_win=true;
-    const bool final=g->level==MINI_MINES;
+    const bool final=g->level==PB_MINES;
     const uint8_t next=final ? 0 : g->level+1;
-    const unsigned region=mini_region(final ? g->level : next);
+    const unsigned region=pb_region(final ? g->level : next);
     if (region>s->unlocked) s->unlocked=region;
     MineSave save={
         .level=next,.region=s->unlocked,.cash=g->cash,
-        .lives=final ? g->lives : mini_shop_lives(g,next),
+        .lives=final ? g->lives : pb_shop_lives(g,next),
         .fuse_ms=g->bomb_fuse_ms,.radius=g->blast_radius,.capacity=g->bomb_capacity,
     };
-    memcpy(save.kits[0],&g->miner.kit,sizeof(MiniKit));
-    if (g->coop) memcpy(save.kits[1],&g->partner.kit,sizeof(MiniKit));
+    memcpy(save.kits[0],&g->miner.kit,sizeof(PicoBombersKit));
+    if (g->coop) memcpy(save.kits[1],&g->partner.kit,sizeof(PicoBombersKit));
     s->save_failed=!platform_mine_save(g->coop,&save);
 #else
     (void)s;
 #endif
 }
 
-static void start_run(MiniBombersAppState *s, bool join, uint8_t level, bool resume)
+static void start_run(PicoBombersAppState *s, bool join, uint8_t level, bool resume)
 {
     s->start_visible=false;
     if (s->hosting || join)
@@ -69,13 +69,13 @@ static void start_run(MiniBombersAppState *s, bool join, uint8_t level, bool res
     }
     else
     {
-        if (level!=s->game.level) mini_begin(&s->game,game_random,NULL,false,level);
-        if (resume) mini_restore_shop(&s->game,&s->profile);
+        if (level!=s->game.level) pb_begin(&s->game,game_random,NULL,false,level);
+        if (resume) pb_restore_shop(&s->game,&s->profile);
         s->shop_visible=true;
     }
 }
 
-static bool has_peers(const MiniBombersAppState *s)
+static bool has_peers(const PicoBombersAppState *s)
 {
     return s->context->network && s->context->network->peer_start;
 }
@@ -83,10 +83,10 @@ static bool has_peers(const MiniBombersAppState *s)
 // Use the same row list and geometry for focus, drawing and touch.
 typedef struct {
     int top, step, bottom, margin, count, first, visible;
-    uint8_t items[RUN_COUNT > MINI_REGIONS ? RUN_COUNT : MINI_REGIONS];
+    uint8_t items[RUN_COUNT > PB_REGIONS ? RUN_COUNT : PB_REGIONS];
 } StartLayout;
 
-static StartLayout start_layout(const MiniBombersAppState *s, int height)
+static StartLayout start_layout(const PicoBombersAppState *s, int height)
 {
     const bool big=height>=300;
     StartLayout l={.top=big ? 64 : 21, .step=big ? 39 : 18,
@@ -123,7 +123,7 @@ static StartLayout start_layout(const MiniBombersAppState *s, int height)
     return l;
 }
 
-static AppResult start_input(MiniBombersAppState *s, const InputEvent *e)
+static AppResult start_input(PicoBombersAppState *s, const InputEvent *e)
 {
     if (e->action!=INPUT_PRESSED) return APP_RESULT_CONTINUE;
     InputButton key=e->button;
@@ -165,7 +165,7 @@ static AppResult start_input(MiniBombersAppState *s, const InputEvent *e)
     }
     else if (key==INPUT_CLICK || key==INPUT_A)
     {
-        if (regions) start_run(s,false,1+s->cursor*MINI_REGION_SIZE,false);
+        if (regions) start_run(s,false,1+s->cursor*PB_REGION_SIZE,false);
         else if (s->cursor==RUN_HOST || s->cursor==RUN_JOIN)
         {
             const bool join=s->cursor==RUN_JOIN;
@@ -181,7 +181,7 @@ static AppResult start_input(MiniBombersAppState *s, const InputEvent *e)
     return APP_RESULT_REDRAW;
 }
 
-static void draw_start(const MiniBombersAppState *s, DisplaySurface *d, bool iso)
+static void draw_start(const PicoBombersAppState *s, DisplaySurface *d, bool iso)
 {
     const StartLayout l=start_layout(s,d->height);
     const bool big=d->height>=300, regions=s->start_page==START_REGIONS;
@@ -191,7 +191,7 @@ static void draw_start(const MiniBombersAppState *s, DisplaySurface *d, bool iso
     const int w=d->width;
     display_clear(d,bg);
     const char *title=regions ? "Region select" : s->hosting ? "Host co-op" :
-        iso ? "Mini Bombers ISO" : "Mini Bombers";
+        iso ? pico_bombers_iso_application.name : pico_bombers_application.name;
     centered(d,big ? 10 : 2,title,big ? DISPLAY_FONT_LARGE : DISPLAY_FONT_COMPACT,gold,bg);
     char line[64];
     if (big)
@@ -201,7 +201,7 @@ static void draw_start(const MiniBombersAppState *s, DisplaySurface *d, bool iso
         else if (s->cursor==RUN_HOST || s->cursor==RUN_JOIN)
             strcpy(line,"CO-OP   /   Direct Wi-Fi");
         else if (s->cursor==RUN_GUIDE) strcpy(line,"Controls and objectives");
-        else if (s->cursor==RUN_CONTINUE) snprintf(line,sizeof(line),"%s   /   %s",mode,mini_region_name(s->profile.level));
+        else if (s->cursor==RUN_CONTINUE) snprintf(line,sizeof(line),"%s   /   %s",mode,pb_region_name(s->profile.level));
         else snprintf(line,sizeof(line),"%s   /   %s",mode,s->profile.lives && !s->profile.level ? "Campaign cleared" : "15 mines   /   5 regions");
         centered(d,41,line,DISPLAY_FONT_SMALL,cyan,bg);
     }
@@ -211,7 +211,7 @@ static void draw_start(const MiniBombersAppState *s, DisplaySurface *d, bool iso
         const bool focus=item==s->cursor;
         const DisplayColor fill=focus ? gold : panel;
         const char *label;
-        if (regions) label=mini_region_name(1+item*MINI_REGION_SIZE);
+        if (regions) label=pb_region_name(1+item*PB_REGION_SIZE);
         else if (item==RUN_CONTINUE)
         {
             snprintf(line,sizeof(line),"Continue   Mine %u",s->profile.level);

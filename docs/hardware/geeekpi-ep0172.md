@@ -97,7 +97,7 @@ pointer event and supplements rather than replaces the physical controls.
 The RGB LED is initialized through the Pico SDK status-LED driver, which uses
 a small PIO program for the WS2812 protocol. It shows dim blue during boot,
 then switches off on success or turns red after a fatal startup error.
-During Mini Bombers play, the hottest visible flame sets the LED color for
+During Pico Bombers play, the hottest visible flame sets the LED color for
 each submitted frame, peaking at RGB (40, 24, 4). The UI task applies the color after the display accepts
 the frame. Menus and other apps return it to off. A 400 ms timeout clears
 the LED if frame submission stops.

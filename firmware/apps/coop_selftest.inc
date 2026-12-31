@@ -6,14 +6,14 @@
 static void test_frames(bool iso, bool explored)
 {
     static max_align_t scene[8192/sizeof(max_align_t)];
-    const Application *app = iso ? &mini_bombers_iso_application : &mini_bombers_application;
-    if (!mini_bombers_prepare_benchmark(scene,sizeof(scene))) return;
-    MiniBombersGame *g = (void *)scene;
+    const Application *app = iso ? &pico_bombers_iso_application : &pico_bombers_application;
+    if (!pico_bombers_prepare_benchmark(scene,sizeof(scene))) return;
+    PicoBombersGame *g = (void *)scene;
     if (!explored)
     {
         memset(g->revealed,0,sizeof(g->revealed));
         for (int row=23; row<=41; row++)
-            memset(g->revealed+row*(MINI_BOMBERS_COLUMNS/8)+5,255,3);
+            memset(g->revealed+row*(PICO_BOMBERS_COLUMNS/8)+5,255,3);
     }
     enum { FRAMES = 36 };
     uint32_t draw = 0, slowest = 0;
@@ -57,7 +57,7 @@ static void test_frames(bool iso, bool explored)
 static bool test_driving;
 static bool test_game(const Application *app)
 {
-    return app == &mini_bombers_iso_application || app == &mini_bombers_application;
+    return app == &pico_bombers_iso_application || app == &pico_bombers_application;
 }
 
 static uint32_t test_start;
@@ -100,7 +100,7 @@ static void test_stick(uint32_t now)
 }
 
 static void test_command(int command, uint32_t now, const Application *app,
-    const MiniBombersStats *stats)
+    const PicoBombersStats *stats)
 {
     if (app == &launcher_application && (command=='+' || command=='-'))
     {
@@ -133,10 +133,10 @@ static void test_command(int command, uint32_t now, const Application *app,
         test_key(INPUT_TOUCH,100,22+2*pitch+pitch/2);
         if (!test_game(app_manager_active_application(&manager))) return;
         test_key(INPUT_A,0,0);
-        const MiniBombersGame *g=manager.active_slot->state;
+        const PicoBombersGame *g=manager.active_slot->state;
         uint32_t hash=0;
-        for (int y=0;y<MINI_BOMBERS_ROWS;y++)
-            for (int x=0;x<MINI_BOMBERS_COLUMNS;x++) hash=hash*31+g->tiles[y][x];
+        for (int y=0;y<PICO_BOMBERS_ROWS;y++)
+            for (int x=0;x<PICO_BOMBERS_COLUMNS;x++) hash=hash*31+g->tiles[y][x];
         printf("SELFTEST mine=%u layout=%08lx spawn=%d,%d exit=%d,%d\n",
             g->level,(unsigned long)hash,g->spawn_x,g->spawn_y,g->exit_x,g->exit_y);
         test_key(INPUT_HOME,0,0);
@@ -158,7 +158,7 @@ static void test_command(int command, uint32_t now, const Application *app,
         // Top-down and ISO occupy rows two and three in both launchers.
         const int pitch=manager.context.display_height>=200 ? 28 : 20;
         test_key(INPUT_TOUCH,100,22+(top ? 1 : 2)*pitch+pitch/2);
-        if (app_manager_active_application(&manager) == (top ? &mini_bombers_application : &mini_bombers_iso_application))
+        if (app_manager_active_application(&manager) == (top ? &pico_bombers_application : &pico_bombers_iso_application))
         {
             // Lab builds skip saves, so the first three rows are New, Host, Join.
             test_key(INPUT_DOWN,0,0);

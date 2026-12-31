@@ -1,4 +1,4 @@
-# Mini Bombers adaptation plan
+# Pico Bombers adaptation plan
 
 ## Reference and boundaries
 
@@ -9,7 +9,7 @@ data. A later optional host-side converter may import assets from a user's own
 copy without committing those assets to this repository.
 
 The primary targets are Pico 2 W with the 480 × 320 EP-0172 display and
-Pico W with the 240 × 135 Waveshare display. Mini Bombers and SSH share
+Pico W with the 240 × 135 Waveshare display. Pico Bombers and SSH share
 the transient application-state slot. The network service stays active
 for direct Wi-Fi co-op.
 
@@ -116,7 +116,7 @@ and writes so automated games cannot replace personal progress.
 
 - Separate deterministic simulation ticks from rendering and physical input.
 - Define compact input, snapshot, round-start, and checksum packets.
-- Keep Wi-Fi active while Mini Bombers owns the shared transient app state.
+- Keep Wi-Fi active while Pico Bombers owns the shared transient app state.
 - **Host Co-op** opens host options when progress exists. Hosting starts a temporary
   WPA2 access point. **Join Co-op** scans for a compatible
   room and connects immediately, retrying discovery once if needed.
@@ -190,7 +190,7 @@ The host-side route test floods from spawn using the miner's collision rules.
 It checks access to all walkable and diggable cells, the exit and each bridge
 without adding a route buffer to the firmware. Both boards need the same
 simulation rules. Peer version 11 and the `MB11-` SSID prefix exclude older
-firmware. Run `scripts/test_mini_bombers.sh` from the repository root.
+firmware. Run `scripts/test_pico_bombers.sh` from the repository root.
 Set `SANITIZE=1` to check memory access and undefined behavior.
 
 The low five bits of each map byte hold terrain. The upper three hold
@@ -210,7 +210,7 @@ simulation checkpoints and repeat with the roles reversed.
 ## USB diagnostics
 
 Run one capture per board, using its current serial port and a distinct log file.
-For example, use `python3 scripts/capture_pico_serial.py --mini-bombers --port /dev/cu.usbmodem1201 --log build/host.log`.
+For example, use `python3 scripts/capture_pico_serial.py --pico-bombers --port /dev/cu.usbmodem1201 --log build/host.log`.
 The capture requests one report per second with the character `t`. USB output
 also includes normal firmware logs. The MB report excludes passwords.
 

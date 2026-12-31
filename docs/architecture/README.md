@@ -373,10 +373,10 @@ the latest state when the worker and the required rows become available.
    different activation generation, including restarts of the same app.
    Switching can reuse the transient state immediately. By default a frame
    already in DMA finishes before the next renderer can write.
-4. Mini Bombers opts in for the shop and mine in both projections. Help and
+4. Pico Bombers opts in for the shop and mine in both projections. Help and
    pairing stay inline. Platformer opts in for all frames. Other applications
    retain the default inline policy.
-5. On the SMP EP-0172 target, both Mini Bombers views provide an optional
+5. On the SMP EP-0172 target, both Pico Bombers views provide an optional
    `render_rows` callback. DMA sends one native frame in increasing row order.
    At full brightness the worker checks the remaining DMA transfer count.
    At lower brightness the driver publishes completed rows from the DMA
@@ -388,7 +388,7 @@ the latest state when the worker and the required rows become available.
    before starting another transfer. The ordinary render path and probe
    retain exclusive access to the framebuffer.
 
-On Pico W with Waveshare 1.14, Mini Bombers uses the same ordered row
+On Pico W with Waveshare 1.14, Pico Bombers uses the same ordered row
 contract on the UI task. The SPI DMA channel releases complete 480-byte
 rows from the single 240 × 135 framebuffer. The next frame can start
 drawing while the previous transfer drains. The task yields for one tick

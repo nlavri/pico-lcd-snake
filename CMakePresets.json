@@ -100,14 +100,14 @@
     {
       "name": "apps-picow-coop-selftest",
       "inherits": "apps-picow-debug",
-      "displayName": "Mini Bombers Pico W 1.14 USB self-test",
+      "displayName": "Pico Bombers Pico W 1.14 USB self-test",
       "binaryDir": "${sourceDir}/build/apps-picow-coop-selftest",
       "cacheVariables": { "APP_COOP_SELFTEST": "ON" }
     },
     {
       "name": "apps-coop-selftest",
       "inherits": "apps-pico2w-ep0172-debug",
-      "displayName": "Mini Bombers two-board USB self-test",
+      "displayName": "Pico Bombers two-board USB self-test",
       "binaryDir": "${sourceDir}/build/apps-coop-selftest",
       "cacheVariables": { "APP_COOP_SELFTEST": "ON" }
     }
