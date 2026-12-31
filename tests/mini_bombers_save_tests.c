@@ -40,6 +40,24 @@ int main(void)
     MineSave team={.cash=813,.level=4,.lives=5,.radius=4,.capacity=2,.fuse_ms=1500,.region=1};
     MineSave out;
     assert(!platform_mine_load(false,&out));
+    // Previous two-profile PMB1 journal plus an interrupted migration.
+    uint32_t legacy[9]={SAVE_V1,81};
+    memcpy(legacy+2,&solo,12);
+    memcpy(legacy+5,&team,12);
+    legacy[8]=checksum(legacy,32);
+    memcpy(flash+SAVE_BASE,legacy,sizeof(legacy));
+    assert(platform_mine_load(false,&out) && !memcmp(&out,&solo,sizeof(out)));
+    assert(platform_mine_load(true,&out) && !memcmp(&out,&team,sizeof(out)));
+    solo.kits[0][3]=2;
+    team.kits[1][6]=1;
+    prefix=16;
+    assert(!platform_mine_save(false,&solo));
+    assert(platform_mine_load(false,&out) && !out.kits[0][3]);
+    prefix=FLASH_PAGE_SIZE;
+    assert(platform_mine_save(false,&solo));
+    assert(platform_mine_load(true,&out) && out.cash==team.cash);
+    memset(flash+SAVE_BASE,0xff,SAVE_LIMIT-SAVE_BASE);
+    writes=0;
     assert(platform_mine_save(false,&solo));
     assert(!platform_mine_load(true,&out));
     assert(platform_mine_save(true,&team));
@@ -58,7 +76,8 @@ int main(void)
     assert(platform_mine_load(false,&out) && out.level==3);
     assert(platform_mine_load(true,&out) && out.cash==team.cash);
     unsigned slot;
-    latest(&slot);
+    Record record;
+    assert(latest(&slot,&record));
     flash[SAVE_BASE+slot*FLASH_SECTOR_SIZE+offsetof(Record,profiles)]^=1;
     assert(platform_mine_load(false,&out) && out.level==2);
     image_size=SAVE_BASE+1;

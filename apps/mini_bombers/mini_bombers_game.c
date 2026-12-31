@@ -46,16 +46,22 @@ bool mini_bombers_game_is_revealed(
         (uint8_t)(1u << (index % 8u))) != 0;
 }
 
-static void reveal_around(MiniBombersGame *game, int center_x, int center_y)
+static void mini_reveal(MiniBombersGame *game, int center_x, int center_y,bool lantern)
 {
-    for (int dy = -REVEAL_RADIUS; dy <= REVEAL_RADIUS; dy++)
+    const int radius=REVEAL_RADIUS+(lantern ? 2 : 0);
+    for (int dy = -radius; dy <= radius; dy++)
     {
-        for (int dx = -REVEAL_RADIUS; dx <= REVEAL_RADIUS; dx++)
+        for (int dx = -radius; dx <= radius; dx++)
         {
-            if (dx * dx + dy * dy <= REVEAL_RADIUS * REVEAL_RADIUS + 2)
+            if (dx * dx + dy * dy <= radius * radius + 2)
                 set_revealed(game, center_x + dx, center_y + dy);
         }
     }
+}
+
+static void reveal_around(MiniBombersGame *game, int x, int y)
+{
+    mini_reveal(game,x,y,game->miner.kit.lantern);
 }
 
 static bool beside_water(const MiniBombersGame *g, int x, int y)
@@ -218,6 +224,11 @@ uint8_t mini_shop_lives(const MiniBombersGame *game, uint8_t level)
     return lives>cap ? cap : lives;
 }
 
+void mini_refill(MiniBombersMiner *m)
+{
+    m->tnt=2+m->kit.extra_tnt;
+}
+
 void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
 {
     MiniBombersRandomSource random_source = game->random_source;
@@ -228,6 +239,8 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
     const uint8_t bomb_capacity = game->bomb_capacity;
     const bool coop=game->coop;
     const uint8_t lives=mini_shop_lives(game,level);
+    const MiniKit kits[2]={game->miner.id ? game->partner.kit : game->miner.kit,
+        game->miner.id ? game->miner.kit : game->partner.kit};
     memset(game, 0, sizeof(*game));
     game->random_source = random_source;
     game->random_context = random_context;
@@ -251,11 +264,14 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
     game->miner.player_y=game->spawn_y;
     game->miner.player_facing=MINI_BOMBERS_DIRECTION_DOWN;
     game->miner.facing_y=1;
-    game->miner.tnt=2;
+    game->miner.kit=kits[0];
+    mini_refill(&game->miner);
     if (coop)
     {
         game->partner=game->miner;
         game->partner.id=1;
+        game->partner.kit=kits[1];
+        mini_refill(&game->partner);
         game->partner.player_x++;
     }
     const unsigned enemy_count=game->enemies_remaining;
@@ -277,7 +293,25 @@ void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level)
             }
         }
     }
-    reveal_around(game, game->miner.player_x, game->miner.player_y);
+    // Regional objects replace ordinary floor only. Keep paths, vaults,
+    // exits and enemy spawns intact, without consuming the combat RNG.
+    unsigned placed=0;
+    for (unsigned attempt=0;attempt<2200 && placed<20;attempt++)
+    {
+        const int x=2+pick(&seed,MINI_BOMBERS_COLUMNS-4);
+        const int y=2+pick(&seed,MINI_BOMBERS_ROWS-4);
+        if (game->tiles[y][x]!=MINI_BOMBERS_FLOOR || spawn_clearance(game,x,y) ||
+            abs(x-game->exit_x)+abs(y-game->exit_y)<3 ||
+            (mini_region(level)==1 && !beside_water(game,x,y))) continue;
+        bool occupied=false;
+        for (unsigned i=0;i<enemy_count;i++)
+            occupied |= game->enemies[i].x==x && game->enemies[i].y==y;
+        if (occupied) continue;
+        game->tiles[y][x]=MINI_FEATURE;
+        placed++;
+    }
+    // Both boards reveal the same starting area before the shop syncs kits.
+    mini_reveal(game,game->miner.player_x,game->miner.player_y,false);
 }
 
 static void direction_delta(
@@ -298,10 +332,27 @@ void mini_bombers_swap_miners(MiniBombersGame *g)
     g->partner = tmp;
 }
 
+static void respawn(MiniBombersGame *game, MiniBombersMiner *miner)
+{
+    miner->down_ms=miner->web_ms=0;
+    miner->player_x = game->spawn_x + miner->id;
+    miner->player_y = game->spawn_y;
+    miner->invulnerable_ms = PLAYER_INVULNERABLE_MS;
+    miner->offset_x = miner->offset_y = 0;
+    miner->remainder_x = miner->remainder_y = 0;
+    mini_reveal(game,miner->player_x,miner->player_y,miner->kit.lantern);
+}
+
 static void damage_player(MiniBombersGame *game, MiniBombersMiner *miner)
 {
-    if (game->status != MINI_BOMBERS_PLAYING || miner->invulnerable_ms > 0)
+    if (game->status != MINI_BOMBERS_PLAYING || miner->invulnerable_ms > 0 || miner->down_ms)
         return;
+    if (miner->kit.armor)
+    {
+        miner->kit.armor--;
+        miner->invulnerable_ms=PLAYER_INVULNERABLE_MS;
+        return;
+    }
     miner->dig_ms = 0;
     if (game->lives > 0) game->lives--;
     if (game->lives == 0)
@@ -309,12 +360,17 @@ static void damage_player(MiniBombersGame *game, MiniBombersMiner *miner)
         game->status = MINI_BOMBERS_LOST;
         return;
     }
-    miner->player_x = game->spawn_x + miner->id;
-    miner->player_y = game->spawn_y;
-    miner->invulnerable_ms = PLAYER_INVULNERABLE_MS;
-    miner->offset_x = miner->offset_y = 0;
-    miner->remainder_x = miner->remainder_y = 0;
-    reveal_around(game, miner->player_x, miner->player_y);
+    if (game->coop)
+    {
+        MiniBombersMiner *other=miner==&game->miner ? &game->partner : &game->miner;
+        if (!other->down_ms)
+        {
+            miner->down_ms=4000;
+            return;
+        }
+        respawn(game,other);
+    }
+    respawn(game,miner);
 }
 
 static void check_enemy_contact(MiniBombersGame *game)
@@ -331,10 +387,10 @@ static void check_enemy_contact(MiniBombersGame *game)
     }
 }
 
-bool mini_bombers_game_move(
-    MiniBombersGame *game, MiniBombersDirection direction)
+static bool move_collect(MiniBombersGame *game, MiniBombersDirection direction, MiniPickupLog *log)
 {
     if (game->status != MINI_BOMBERS_PLAYING) return false;
+    if (game->miner.down_ms || game->miner.web_ms) return false;
     game->miner.player_facing = direction;
     int dx;
     int dy;
@@ -353,14 +409,35 @@ bool mini_bombers_game_move(
     }
     else if (game->miner.dig_ms < 150)
         game->miner.dig_ms = 0;
+    uint8_t awards=0,special=0;
+    const bool cart=tile==MINI_FEATURE && mini_region(game->level)==0;
     if (tile == MINI_BOMBERS_CRACK)
         open_alcove(game,x,y);
+    else if (cart)
+    {
+        game->tiles[y][x]=MINI_BOMBERS_BARE;
+        game->cash+=MINI_CART_CASH;
+    }
     else if (tile == MINI_BOMBERS_RELIC)
     {
         game->tiles[y][x] = MINI_BOMBERS_FLOOR;
-        game->cash += 300;
+        game->cash += MINI_CHEST_CASH;
         game->relics++;
-        game->miner.tnt++;
+        if (game->miner.kit.extra_tnt<7)
+        {
+            awards|=PICKUP_TNT;
+            game->miner.kit.extra_tnt++;
+            game->miner.tnt++;
+        }
+        MiniKit *kit=&game->miner.kit;
+        uint8_t *loot[]={&kit->remote,&kit->mine,&kit->cluster,&kit->mega};
+        special=(x+y+game->level)%4;
+        uint8_t *item=loot[special];
+        if (*item<5)
+        {
+            ++*item;
+            awards|=PICKUP_SPECIAL;
+        }
     }
     else if (tile == MINI_BOMBERS_DIRT)
     {
@@ -371,7 +448,7 @@ bool mini_bombers_game_move(
     {
         game->tiles[y][x] = MINI_BOMBERS_FLOOR;
         if (game->treasures_remaining > 0) game->treasures_remaining--;
-        game->cash += 100;
+        game->cash += MINI_GEM_CASH;
         game->gems++;
     }
     else if (tile == MINI_BOMBERS_HIDDEN_EXIT)
@@ -381,6 +458,12 @@ bool mini_bombers_game_move(
         return true;
     }
 
+    if (log && (cart || tile==MINI_BOMBERS_TREASURE || tile==MINI_BOMBERS_RELIC))
+    {
+        memmove(log->recent+1,log->recent,sizeof(log->recent)-sizeof(MiniPickup));
+        log->recent[0]=(MiniPickup){tile,x,y,awards,special};
+        log->remaining_ms=tile==MINI_BOMBERS_RELIC ? 3600 : 2100;
+    }
     game->miner.player_x = (int8_t)x;
     game->miner.player_y = (int8_t)y;
     reveal_around(game, x, y);
@@ -388,9 +471,14 @@ bool mini_bombers_game_move(
     return true;
 }
 
+bool mini_bombers_game_move(MiniBombersGame *game, MiniBombersDirection direction)
+{
+    return move_collect(game,direction,NULL);
+}
+
 // Sweep a small footprint one axis at a time. A blocked axis leaves the
 // other free to slide, and the footprint prevents diagonal corner cuts.
-static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview)
+static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview, MiniPickupLog *log)
 {
     if (!delta || g->status != MINI_BOMBERS_PLAYING) return false;
     int16_t *offset = vertical ? &g->miner.offset_y : &g->miner.offset_x;
@@ -434,7 +522,7 @@ static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview
         else
         {
             const int old = vertical ? g->miner.player_y : g->miner.player_x;
-            const bool changed = mini_bombers_game_move(g, dir);
+            const bool changed = move_collect(g,dir,log);
             if ((vertical ? g->miner.player_y : g->miner.player_x) != old + sign)
                 return changed;
         }
@@ -447,9 +535,9 @@ static bool walk_axis(MiniBombersGame *g, bool vertical, int delta, bool preview
 }
 
 static bool walk(MiniBombersGame *g, int sx, int sy,
-    bool iso, uint32_t elapsed_ms, bool preview)
+    bool iso, uint32_t elapsed_ms, bool preview, MiniPickupLog *log)
 {
-    if (g->status != MINI_BOMBERS_PLAYING || !elapsed_ms) return false;
+    if (g->status != MINI_BOMBERS_PLAYING || g->miner.down_ms || g->miner.web_ms || !elapsed_ms) return false;
     const int magnitude = (int)sqrtf((float)(sx*sx + sy*sy));
     if (magnitude <= 400)
     {
@@ -469,15 +557,16 @@ static bool walk(MiniBombersGame *g, int sx, int sy,
     {
         const int dt = elapsed_ms > 12 ? 12 : (int)elapsed_ms;
         elapsed_ms -= dt;
-        const bool mud = mini_bombers_mud(mini_bombers_terrain(
-            g->tiles[(int)g->miner.player_y][(int)g->miner.player_x]));
-        const int dx = (mud ? vx*3/5 : vx)*dt + g->miner.remainder_x;
-        const int dy = (mud ? vy*3/5 : vy)*dt + g->miner.remainder_y;
+        const MiniBombersTile ground=mini_bombers_terrain(g->tiles[g->miner.player_y][g->miner.player_x]);
+        const bool mud=mini_bombers_mud(ground) || (ground==MINI_FEATURE && mini_region(g->level)==1);
+        const int traction=g->miner.kit.boots ? 9 : 6;
+        const int dx = (mud ? vx*traction/10 : vx)*dt + g->miner.remainder_x;
+        const int dy = (mud ? vy*traction/10 : vy)*dt + g->miner.remainder_y;
         g->miner.remainder_x = dx % 1000;
         g->miner.remainder_y = dy % 1000;
-        changed |= walk_axis(g, false, dx/1000, preview);
+        changed |= walk_axis(g, false, dx/1000, preview, log);
         if (g->lives != lives) break;
-        changed |= walk_axis(g, true, dy/1000, preview);
+        changed |= walk_axis(g, true, dy/1000, preview, log);
         if (g->lives != lives) break;
     }
     const int fx = sx*5/magnitude, fy = sy*5/magnitude;
@@ -492,19 +581,32 @@ static bool walk(MiniBombersGame *g, int sx, int sy,
     return changed;
 }
 
+bool mini_walk_collect(MiniBombersGame *g, int sx, int sy, bool iso, uint32_t elapsed_ms,
+    MiniPickupLog *log)
+{
+    bool expired=false;
+    if (log && log->remaining_ms)
+    {
+        expired=elapsed_ms>=log->remaining_ms;
+        log->remaining_ms=expired ? 0 : log->remaining_ms-elapsed_ms;
+    }
+    return walk(g,sx,sy,iso,elapsed_ms,false,log) || expired;
+}
+
 bool mini_bombers_walk(MiniBombersGame *g, int sx, int sy, bool iso, uint32_t elapsed_ms)
 {
-    return walk(g,sx,sy,iso,elapsed_ms,false);
+    return mini_walk_collect(g,sx,sy,iso,elapsed_ms,NULL);
 }
 
 void mini_bombers_preview_walk(MiniBombersGame *g, int sx, int sy, bool iso, uint32_t elapsed_ms)
 {
-    walk(g,sx,sy,iso,elapsed_ms,true);
+    walk(g,sx,sy,iso,elapsed_ms,true,NULL);
 }
 
 bool mini_bombers_can_plant(const MiniBombersGame *game)
 {
     if (game->status != MINI_BOMBERS_PLAYING) return false;
+    if (game->miner.down_ms) return false;
     uint8_t active_bombs = 0;
     for (size_t i = 0; i < MINI_BOMBERS_MAX_BOMBS; i++)
     {
@@ -539,13 +641,68 @@ static bool place_charge(MiniBombersGame *game, unsigned aim)
     return false;
 }
 
+unsigned mini_remote_count(const MiniBombersGame *g)
+{
+    unsigned count=0;
+    for (int i=0;i<MINI_BOMBERS_MAX_BOMBS;i++)
+        if (g->bombs[i].active && g->bombs[i].tool==TOOL_REMOTE &&
+            g->bombs[i].owner==g->miner.id) count++;
+    return count;
+}
+
+bool mini_use_tool(MiniBombersGame *g, unsigned tool)
+{
+    if (g->status!=MINI_BOMBERS_PLAYING || g->miner.down_ms) return false;
+    if (tool<=8) return mini_bombers_place_tnt(g,tool);
+    if (tool==TOOL_TRIGGER)
+    {
+        bool triggered=false;
+        for (int i=0;i<MINI_BOMBERS_MAX_BOMBS;i++)
+        {
+            MiniBombersBomb *b=&g->bombs[i];
+            if (b->active && b->tool==TOOL_REMOTE && b->owner==g->miner.id)
+            {
+                b->tool=0;
+                b->fuse_ms=1;
+                triggered=true;
+            }
+        }
+        return triggered;
+    }
+    MiniKit *kit=&g->miner.kit;
+    uint8_t *stock[]={&kit->remote,&kit->mine,&kit->cluster,&kit->mega};
+    if (tool>TOOL_MEGA || !*stock[tool-TOOL_REMOTE] || !mini_bombers_can_plant(g)) return false;
+    for (int i=0;i<MINI_BOMBERS_MAX_BOMBS;i++)
+    {
+        if (g->bombs[i].active) continue;
+        g->bombs[i]=(MiniBombersBomb){.active=true,.x=g->miner.player_x,.y=g->miner.player_y,
+            .owner=g->miner.id,.tool=tool,.fuse_ms=tool==TOOL_MINE ? 1000 : 1500};
+        --*stock[tool-TOOL_REMOTE];
+        return true;
+    }
+    return false;
+}
+
 bool mini_bombers_game_place_bomb(MiniBombersGame *game)
 {
-    if (game->status==MINI_BOMBERS_PLAYING && mini_at_exit(game))
+    if (game->status!=MINI_BOMBERS_PLAYING || game->miner.down_ms) return false;
+    if (mini_at_exit(game))
     {
-        if (mini_remaining(game)) return false;
+        if (mini_remaining(game) || game->partner.down_ms) return false;
         game->status=MINI_BOMBERS_WON;
         return true;
+    }
+    // Recover a placed trap so a miner with one slot cannot get stuck.
+    for (unsigned i=0;i<MINI_BOMBERS_MAX_BOMBS;i++)
+    {
+        MiniBombersBomb *b=&game->bombs[i];
+        if (b->active && b->tool==TOOL_MINE && b->owner==game->miner.id &&
+            b->x==game->miner.player_x && b->y==game->miner.player_y)
+        {
+            b->active=false;
+            if (game->miner.kit.mine<5) game->miner.kit.mine++;
+            return true;
+        }
     }
     return place_charge(game,0);
 }
@@ -592,6 +749,7 @@ bool mini_bombers_place_tnt(MiniBombersGame *game, unsigned aim)
     BlastCell path[MINI_BOMBERS_TNT_CELLS];
     if (!game->miner.tnt || !mini_bombers_tnt_path(game,game->miner.player_x,
         game->miner.player_y,aim,path) || !place_charge(game,aim)) return false;
+    if (game->miner.kit.extra_tnt) game->miner.kit.extra_tnt--;
     game->miner.tnt--;
     return true;
 }
@@ -622,6 +780,8 @@ static void eliminate_at(MiniBombersGame *game, int x, int y)
             {
                 // Departure and arrival cells, plus chained blasts, count once.
                 if (game->boss_stun_ms) continue;
+                game->warning_ms=0;
+                game->cooldown_ms=1800;
                 if (--game->boss_hp)
                 {
                     game->boss_stun_ms=700;
@@ -678,8 +838,25 @@ static bool fade_scorches(MiniBombersGame *game, uint32_t elapsed_ms)
     return true;
 }
 
+static void blast_cell(MiniBombersGame *game, int x, int y);
+
 static void ignite_cell(MiniBombersGame *game, int x, int y)
 {
+    // Shattering a crystal sends a short burst along the four passages.
+    // Mark it spent first and keep the splash non-recursive.
+    if (game->tiles[y][x]==MINI_FEATURE && mini_region(game->level)==2)
+    {
+        game->tiles[y][x]=MINI_BOMBERS_BARE;
+        for (int i=1;i<=4;i++)
+        {
+            int dx,dy;
+            direction_delta((MiniBombersDirection)i,&dx,&dy);
+            const int nx=x+dx,ny=y+dy;
+            if (!inside_map(nx,ny) || mini_bombers_blocks_miner(game->tiles[ny][nx]) ||
+                game->tiles[ny][nx]==MINI_FEATURE) continue;
+            blast_cell(game,nx,ny);
+        }
+    }
     burn_ground(game,x,y);
     for (size_t i = 0; i < game->flame_count; i++)
     {
@@ -770,6 +947,33 @@ static void explode_bomb(MiniBombersGame *game, size_t bomb_index)
     bomb->active = false;
     ignite_cell(game, origin_x, origin_y);
 
+    if (bomb->tool==TOOL_MEGA)
+    {
+        // A two-cell breach. Keep water, sealed rooms and the rim intact.
+        for (int dy=-2;dy<=2;dy++) for (int dx=-2;dx<=2;dx++)
+            if ((dx || dy) && dx*dx+dy*dy<=5 && tunnel_cell(game,origin_x+dx,origin_y+dy))
+                blast_cell(game,origin_x+dx,origin_y+dy);
+        return;
+    }
+    if (bomb->tool==TOOL_CLUSTER)
+    {
+        // Four secondary bursts. A wall between the shell and a burst blocks it.
+        for (int i=1;i<=4;i++)
+        {
+            int dx,dy;
+            direction_delta((MiniBombersDirection)i,&dx,&dy);
+            if (!blast_reaches(game,origin_x,origin_y,2*dx,2*dy)) continue;
+            const int x=origin_x+2*dx, y=origin_y+2*dy;
+            blast_cell(game,x,y);
+            for (int j=1;j<=4;j++)
+            {
+                int u,v;
+                direction_delta((MiniBombersDirection)j,&u,&v);
+                if (blast_reaches(game,x,y,u,v)) blast_cell(game,x+u,y+v);
+            }
+        }
+        return;
+    }
     if (bomb->aim)
     {
         BlastCell path[MINI_BOMBERS_TNT_CELLS];
@@ -812,7 +1016,7 @@ static bool enemy_can_enter(const MiniBombersGame *game, int x, int y, int kind)
     if (kind == MINI_BAT && (tile == MINI_BOMBERS_DIRT ||
         tile == MINI_BOMBERS_HIDDEN_EXIT)) return true;
     if (mini_bombers_deep_water(tile)) return kind == MINI_BAT || kind == MINI_SLIME;
-    return tile == MINI_BOMBERS_FLOOR || tile == MINI_BOMBERS_CAMPFIRE ||
+    return tile == MINI_FEATURE || tile == MINI_BOMBERS_FLOOR || tile == MINI_BOMBERS_CAMPFIRE ||
         tile == MINI_BOMBERS_BARE || tile == MINI_BOMBERS_CHARRED_LOGS ||
         tile == MINI_BOMBERS_FUNGUS || mini_bombers_mud(tile) ||
         tile == MINI_BOMBERS_PUDDLE || tile == MINI_BOMBERS_TARMAC || tile == MINI_BOMBERS_BRIDGE ||
@@ -931,12 +1135,15 @@ static bool reduce_timer(uint16_t *timer, uint32_t elapsed_ms)
     return previous != *timer;
 }
 
+#include "encounters.inc"
+
 bool mini_bombers_game_update(MiniBombersGame *game, uint32_t elapsed_ms)
 {
     if (game->status != MINI_BOMBERS_PLAYING) return false;
     bool changed = reduce_timer(&game->miner.invulnerable_ms, elapsed_ms);
     changed |= reduce_timer(&game->boss_stun_ms, elapsed_ms);
     changed |= fade_scorches(game, elapsed_ms);
+    changed |= encounters(game,elapsed_ms);
     if (game->miner.dig_ms)
     {
         game->miner.dig_ms = elapsed_ms >= game->miner.dig_ms ? 0 : game->miner.dig_ms-elapsed_ms;
@@ -963,6 +1170,27 @@ bool mini_bombers_game_update(MiniBombersGame *game, uint32_t elapsed_ms)
     {
         MiniBombersBomb *bomb = &game->bombs[i];
         if (!bomb->active) continue;
+        if (bomb->tool==TOOL_REMOTE) continue;
+        if (bomb->tool==TOOL_MINE && !bomb->fuse_ms)
+        {
+            for (int j=0;j<MINI_BOMBERS_MAX_ENEMIES;j++)
+            {
+                const MiniBombersEnemy *e=&game->enemies[j];
+                if (e->alive && abs(e->x-bomb->x)+abs(e->y-bomb->y)<=1)
+                {
+                    explode_bomb(game,i);
+                    changed=true;
+                    break;
+                }
+            }
+            continue;
+        }
+        if (bomb->tool==TOOL_MINE && elapsed_ms>=bomb->fuse_ms)
+        {
+            bomb->fuse_ms=0;
+            changed=true;
+            continue;
+        }
         if (elapsed_ms >= bomb->fuse_ms)
         {
             explode_bomb(game, i);
@@ -992,6 +1220,13 @@ unsigned mini_minimum_fuse(unsigned radius)
     return 250*(travel_steps+1);
 }
 
+static const struct { uint16_t price; uint8_t limit, amount; } supplies[]={
+    {150,5,1},{100,5,1},{200,5,1},{300,5,1},
+    {250,2,1},{400,1,1},{350,1,1},{150,7,2},
+};
+_Static_assert(sizeof(supplies)/sizeof(*supplies)==sizeof(MiniKit) &&
+    MINI_BOMBERS_EQUIPMENT_COUNT-MINI_REMOTE==sizeof(MiniKit),"kit order must match shop");
+
 uint16_t mini_bombers_game_upgrade_cost(
     const MiniBombersGame *game, MiniBombersEquipment equipment)
 {
@@ -1013,6 +1248,12 @@ uint16_t mini_bombers_game_upgrade_cost(
         return (uint16_t)(250u +
             (uint16_t)(game->bomb_capacity - DEFAULT_BOMB_CAPACITY) * 250u);
     }
+    if (equipment>=MINI_REMOTE && equipment<MINI_BOMBERS_EQUIPMENT_COUNT)
+    {
+        const unsigned i=equipment-MINI_REMOTE;
+        const uint8_t *bag=(const uint8_t *)&game->miner.kit;
+        if (bag[i]+supplies[i].amount<=supplies[i].limit) return supplies[i].price;
+    }
     return 0;
 }
 
@@ -1033,6 +1274,12 @@ bool mini_bombers_game_buy_upgrade(
     else if (equipment == MINI_BOMBERS_EQUIPMENT_CAPACITY)
         game->bomb_capacity++;
     else
-        return false;
+    {
+        const unsigned i=equipment-MINI_REMOTE;
+        uint8_t *bag=(uint8_t *)&game->miner.kit;
+        const unsigned n=bag[i]+supplies[i].amount;
+        bag[i]=n>supplies[i].limit ? supplies[i].limit : n;
+        mini_refill(&game->miner);
+    }
     return true;
 }

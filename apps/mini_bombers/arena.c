@@ -1,14 +1,6 @@
 #include "arena.h"
 #include <string.h>
-#if APP_COOP_SELFTEST
 #include <stddef.h>
-#include <stdio.h>
-
-// Compare the same completed turn even when the boards report asynchronously.
-// Both boards run the same binary. Exclude the two process-local pointers.
-static struct { uint32_t tick, sum; } checkpoints[4];
-static unsigned test_bombs, test_flames, test_lives, test_cash;
-static unsigned moved_turns[2];
 static uint32_t fold(uint32_t sum, const void *data, size_t size)
 {
     const uint8_t *p = data;
@@ -16,6 +8,20 @@ static uint32_t fold(uint32_t sum, const void *data, size_t size)
     return sum;
 }
 
+static uint32_t state_hash(const Arena *a,const MiniBombersGame *g)
+{
+    const uint32_t sum=fold(a->random,g,offsetof(MiniBombersGame,random_source));
+    return fold(sum,&g->cash,sizeof(*g)-offsetof(MiniBombersGame,cash));
+}
+
+#if APP_COOP_SELFTEST
+#include <stdio.h>
+
+// Compare the same completed turn even when the boards report asynchronously.
+// Both boards run the same binary. Exclude the two process-local pointers.
+static struct { uint32_t tick, sum; } checkpoints[4];
+static unsigned test_bombs, test_flames, test_lives, test_cash;
+static unsigned moved_turns[2];
 static void checkpoint(const Arena *a, const MiniBombersGame *g)
 {
     unsigned bombs = 0;
@@ -27,8 +33,7 @@ static void checkpoint(const Arena *a, const MiniBombersGame *g)
     const uint32_t tick = a->tick+1;
     if (tick % 10) return;
     unsigned slot = tick/10 % 4;
-    uint32_t sum = fold(a->random,g,offsetof(MiniBombersGame,random_source));
-    checkpoints[slot].sum = fold(sum,&g->cash,sizeof(*g)-offsetof(MiniBombersGame,cash));
+    checkpoints[slot].sum = state_hash(a,g);
     checkpoints[slot].tick = tick;
 }
 
@@ -58,7 +63,10 @@ static uint32_t random_value(void *context)
 
 static void begin_round(Arena *a, MiniBombersGame *g, uint16_t round, uint8_t level)
 {
+    a->pickups=(MiniPickupLog){0};
     a->shopping = true;
+    a->request_sync=false;
+    memset(a->checks,0,sizeof(a->checks));
     a->done = a->other_done = a->launching = false;
     a->purchase = a->receipt = 0;
     a->round = round;
@@ -74,7 +82,7 @@ static void begin_round(Arena *a, MiniBombersGame *g, uint16_t round, uint8_t le
     else a->preview = (ArenaPreview){0};
     a->last_steer = (ArenaInput){0};
     a->random = ((uint32_t)a->link.room << 16) | round;
-    if (round==1 || level==1 || g->status==MINI_BOMBERS_LOST)
+    if (!g->coop || round==1 || level==1 || g->status==MINI_BOMBERS_LOST)
         mini_begin(g,random_value,a,true,level);
     else mini_bombers_game_start_level(g,level);
     if (a->host && a->resume.level)
@@ -98,7 +106,7 @@ void arena_buy(Arena *a, MiniBombersGame *g, uint8_t item)
 
 void arena_action(Arena *a, MiniBombersGame *g)
 {
-    if (!a->playing) return;
+    if (!a->playing || a->syncing || a->request_sync) return;
     if (a->shopping) a->done = true;
     else if (g->status == MINI_BOMBERS_PLAYING) a->bomb++;
     else if (a->host)
@@ -115,7 +123,7 @@ void arena_action(Arena *a, MiniBombersGame *g)
 // authoritative turn is replayed, even if the miner has since turned away.
 bool arena_tnt(Arena *a, unsigned aim)
 {
-    if (!aim || aim>8 || !a->playing || a->shopping || a->stalled || a->tnt_aim) return false;
+    if (!aim || aim>TOOL_TRIGGER || !a->playing || a->shopping || a->stalled || a->tnt_aim) return false;
     a->tnt_aim=aim;
     a->tnt_seq++;
     return true;
@@ -131,10 +139,12 @@ static uint32_t get32(const uint8_t *p)
     return ((uint32_t)p[0]<<24) | ((uint32_t)p[1]<<16) | ((uint32_t)p[2]<<8) | p[3];
 }
 
+#include "recovery.inc"
+
 uint32_t arena_pending(const Arena *a)
 {
-    if (!a->playing || a->shopping) return 0;
-    uint32_t remote = get32(a->link.bytes+4);
+    if (!a->playing || a->shopping || a->syncing || a->request_sync) return 0;
+    uint32_t remote = a->link.tick;
     return a->tick > remote ? a->tick-remote : remote-a->tick;
 }
 
@@ -149,14 +159,15 @@ static void simulate(Arena *a, MiniBombersGame *g, const ArenaInput pair[2])
         const unsigned aim=input.actions>>AIM_SHIFT;
         if (aim)
         {
-            mini_bombers_place_tnt(g,aim);
+            mini_use_tool(g,aim);
             if (i==(a->host ? 0 : 1)) a->tnt_aim=0;
         }
         else if (input.actions & BOMB) mini_bombers_game_place_bomb(g);
 #if APP_COOP_SELFTEST
         const uint16_t stride = g->miner.stride;
 #endif
-        mini_bombers_walk(g,input.x*16,input.y*16,input.actions & ISO,ARENA_TICK);
+        mini_walk_collect(g,input.x*16,input.y*16,input.actions & ISO,ARENA_TICK,
+            i==(a->host ? 0 : 1) ? &a->pickups : NULL);
 #if APP_COOP_SELFTEST
         // Count actual travel, excluding direction changes and blocked inputs.
         if (g->miner.stride != stride) moved_turns[i]++;
@@ -166,8 +177,14 @@ static void simulate(Arena *a, MiniBombersGame *g, const ArenaInput pair[2])
 #if APP_COOP_SELFTEST
     checkpoint(a,g);
 #endif
-    if (!a->host) mini_bombers_swap_miners(g);
     a->tick++;
+    if (a->tick%ARENA_HISTORY==0)
+    {
+        a->checks[1]=a->checks[0];
+        a->checks[0].tick=a->tick;
+        a->checks[0].hash=state_hash(a,g);
+    }
+    if (!a->host) mini_bombers_swap_miners(g);
 }
 
 static int8_t axis(int v)
@@ -189,8 +206,26 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
     PeerSnapshot latest;
     net->peer_exchange(NULL,&latest,false);
     const uint32_t seq = get32(latest.bytes);
-    const bool fresh = seq && (int32_t)(seq-a->last_seq) > 0;
-    if (latest.status != PEER_LINKED || fresh) a->link = latest;
+    // A restarted guest has a new sequence space. Require a recent host
+    // sequence echo so delayed join packets cannot rewind an active session.
+    const uint8_t flags=latest.bytes[10];
+    const bool restart=a->host && (a->stale>=500 || !a->playing) &&
+        (((flags&REQUEST) && a->seq-get32(latest.bytes+12)<32) ||
+         (a->syncing && (flags&ACK) && transfer_id(latest.bytes)==a->transfer &&
+            a->seq-get32(latest.bytes+16)<32) ||
+         (a->shopping && (flags&2) && a->seq-get32(latest.bytes+18)<32));
+    const bool fresh = seq && (restart || (int32_t)(seq-a->last_seq) > 0);
+    if (latest.status != PEER_LINKED || fresh)
+    {
+        a->link.status=latest.status;
+        a->link.room=latest.room;
+        a->link.received=latest.received;
+        if (fresh)
+        {
+            a->link.tick=get32(latest.bytes+4);
+            if (a->host) memcpy(a->link.command,latest.bytes,sizeof(a->link.command));
+        }
+    }
     if (a->link.status != PEER_LINKED)
     {
         // Keep the mine and last accepted sequence during radio recovery.
@@ -203,7 +238,7 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
         a->last_seq = 0;
         return;
     }
-    const uint8_t *in = a->link.bytes;
+    const uint8_t *in = a->host ? a->link.command : latest.bytes;
     if (fresh)
     {
         a->last_seq = seq;
@@ -221,6 +256,28 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
     if (!a->playing) return;
     if (a->host)
     {
+        if (a->syncing)
+        {
+            if (fresh && (in[10]&ACK) && transfer_id(in)==a->transfer &&
+                (in[14]==0 || in[14]==a->chunk+1))
+            {
+                a->chunk=in[14];
+                if (a->chunk==CHUNKS) a->syncing=a->stalled=false;
+            }
+            return;
+        }
+        if (in[10]&ACK) return;
+        if (a->round && !a->shopping && (in[10]&REQUEST))
+        {
+            start_transfer(a,g);
+            return;
+        }
+        if (a->shopping && !round && (in[10]&REQUEST))
+        {
+            a->receipt=0;
+            a->launching=a->other_done=false;
+            return;
+        }
         if (!a->round) begin_round(a,g,1,a->start_level);
         // Never overwrite an unacknowledged turn, even during a radio outage.
         if (round != a->round || tick > a->tick) return;
@@ -231,7 +288,11 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
                 if (!a->launching && in[16] == (uint8_t)(a->receipt+1))
                 {
                     if (in[17] < MINI_BOMBERS_EQUIPMENT_COUNT)
+                    {
+                        mini_bombers_swap_miners(g);
                         mini_bombers_game_buy_upgrade(g,(MiniBombersEquipment)in[17]);
+                        mini_bombers_swap_miners(g);
+                    }
                     a->receipt = in[16];
                 }
                 a->other_done = (in[10]&4) != 0;
@@ -241,6 +302,15 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
             if (!a->launching) return;
             a->shopping = false;
             return;
+        }
+        if (fresh && !(in[10]&2) && get32(in+18))
+        {
+            for (unsigned i=0;i<2;i++)
+                if (a->checks[i].tick==get32(in+18) && a->checks[i].hash!=get32(in+22))
+                {
+                    start_transfer(a,g);
+                    return;
+                }
         }
         if (a->tick-tick >= ARENA_HISTORY) a->stalled = true;
         while (due-- && a->tick-tick < ARENA_HISTORY && g->status == MINI_BOMBERS_PLAYING)
@@ -252,7 +322,7 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
             if (a->stale < 100) a->applied_seq = a->last_seq;
             if (a->tnt_aim) pair[0].actions |= a->tnt_aim<<AIM_SHIFT;
             else if (a->bomb != a->consumed) { pair[0].actions |= BOMB; a->consumed++; }
-            if (!(in[10]&2) && in[16]!=a->remote_tnt && in[17]>0 && in[17]<=8)
+            if (!(in[10]&2) && in[16]!=a->remote_tnt && in[17]>0 && in[17]<=TOOL_TRIGGER)
             {
                 pair[1].actions |= in[17]<<AIM_SHIFT;
                 a->remote_tnt=in[16];
@@ -263,8 +333,28 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
     }
     else
     {
+        if (in[10]&SNAPSHOT)
+        {
+            read_chunk(a,g,in,round,tick);
+            return;
+        }
+        if (a->syncing)
+        {
+            if (a->chunk!=CHUNKS || round!=a->round) return;
+            a->syncing=false;
+        }
         if (!in[11] || in[11]>MINI_MINES) return;
-        if (round != a->round) begin_round(a,g,round,in[11]);
+        if (round!=a->round && !(in[10]&2))
+        {
+            a->request_sync=a->stalled=true;
+            return;
+        }
+        if (round != a->round)
+        {
+            begin_round(a,g,round,in[11]);
+            // Rejoining a shop inherits the guest's last purchase receipt.
+            a->purchase=in[16];
+        }
         if (in[10]&2)
         {
             if (!a->shopping) return;
@@ -278,6 +368,10 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
             g->bomb_capacity = in[23];
             g->bomb_fuse_ms = in[24]*250;
             g->lives = in[25];
+            memcpy(&g->partner.kit,in+26,sizeof(MiniKit));
+            memcpy(&g->miner.kit,in+34,sizeof(MiniKit));
+            mini_refill(&g->miner);
+            mini_refill(&g->partner);
             if (in[10]&8) a->shopping = false;
             return;
         }
@@ -360,7 +454,7 @@ void arena_update(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
     // Publish the applied tick before rendering, so neither end waits an
     // extra frame for the other board's acknowledgement.
     advance_match(a,g,net,local,elapsed);
-    if (a->playing && a->advance_requested && !arena_pending(a)) arena_action(a,g);
+    if (!a->syncing && a->playing && a->advance_requested && !arena_pending(a)) arena_action(a,g);
     // Header: sequence, applied tick, round, flags, level, guest input and
     // cumulative bomb press counter. The host repeats its last sixteen turns.
     uint8_t out[PEER_BYTES] = {0};
@@ -373,6 +467,13 @@ void arena_update(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
     out[11] = g->level;
     memcpy(out+12,&local,sizeof(local));
     out[15] = a->bomb;
+    if (a->syncing || a->request_sync)
+    {
+        a->stalled=true;
+        write_chunk(a,g,out);
+        net->peer_exchange(out,NULL,true);
+        return;
+    }
     // No turns run in the shop. Reuse the history space for the team
     // balance and upgrades, including the final snapshot before launch.
     if (a->shopping)
@@ -380,11 +481,13 @@ void arena_update(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
         out[10] |= 2 | (a->done ? 4 : 0) | (a->launching ? 8 : 0);
         out[16] = a->host ? a->receipt : a->purchase;
         out[17] = a->item;
-        put32(out+18,g->cash);
+        put32(out+18,a->host ? g->cash : a->last_seq);
         out[22] = g->blast_radius;
         out[23] = g->bomb_capacity;
         out[24] = g->bomb_fuse_ms/250;
         out[25] = g->lives;
+        memcpy(out+26,&g->miner.kit,sizeof(MiniKit));
+        memcpy(out+34,&g->partner.kit,sizeof(MiniKit));
     }
     else if (a->host)
     {
@@ -397,6 +500,13 @@ void arena_update(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
         // Only the host needs the turn history payload.
         out[16]=a->tnt_seq;
         out[17]=a->tnt_aim;
+        put32(out+18,a->checks[0].tick);
+        put32(out+22,a->checks[0].hash);
+        if (!a->round && a->last_seq)
+        {
+            out[10]|=REQUEST;
+            put32(out+12,a->last_seq);
+        }
     }
     if (!a->host) record_steering(a,g,local,elapsed,a->tick != previous_tick,
         g->miner.invulnerable_ms > invulnerable);

@@ -30,14 +30,14 @@ AppResult mine_menu_input(MineMenu *m, const InputEvent *e, int width, int heigh
     const bool accept = e->button == INPUT_CLICK || e->button == INPUT_A;
     const bool back = e->button == INPUT_B;
     const bool confirm = m->page == MENU_CONFIRM;
-    if (m->page == MENU_HELP || back)
+    if (m->page == MENU_HELP || m->page == MENU_LOOT || back)
     {
         if (!tap && !accept && !back) return APP_RESULT_CONTINUE;
         m->page = m->page == MENU_MAP ? MENU_CLOSED : MENU_MAP;
         m->selected = 0;
         return APP_RESULT_REDRAW;
     }
-    const int count = confirm ? 2 : 4;
+    const int count = confirm ? 2 : width>=400 ? 5 : 4;
     if (tap)
     {
         int i = 0;
@@ -60,7 +60,8 @@ AppResult mine_menu_input(MineMenu *m, const InputEvent *e, int width, int heigh
     }
     if (confirm && m->selected) return APP_RESULT_HOME;
     m->page = confirm ? MENU_MAP : m->selected == 0 ? MENU_CLOSED :
-        m->selected == 1 ? MENU_HELP : m->selected == 2 ? MENU_TNT : MENU_CONFIRM;
+        m->selected == 1 ? MENU_HELP : m->selected == 2 ? MENU_TNT :
+        width>=400 && m->selected==3 ? MENU_LOOT : MENU_CONFIRM;
     m->selected = 0;
     return APP_RESULT_REDRAW;
 }
@@ -178,11 +179,11 @@ static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
                 crossing(s,project(c,x,y),k);
             else
                 mark(s,project(c,x,y),tile == MINI_BOMBERS_OPEN_EXIT ? 2*k : k,
-                    tile == MINI_BOMBERS_OPEN_EXIT ? EXIT : GEM);
+                    tile == MINI_BOMBERS_OPEN_EXIT ? (g->boss_hp ? RED : EXIT) : GEM);
         }
     // A survey narrows the search without exposing unexplored terrain.
     const unsigned hint=mini_exit_hint(g);
-    if (hint>=4) mark(s,project(c,g->exit_x,g->exit_y),2*k,EXIT);
+    if (hint>=4) mark(s,project(c,g->exit_x,g->exit_y),2*k,g->boss_hp ? RED : EXIT);
     else if (hint>=2)
     {
         const int span=hint==2 ? 16 : 8;
@@ -265,7 +266,7 @@ void mine_menu_draw(const MineMenu *m, DisplaySurface *s, const MiniBombersGame 
         }
         const int legend=top+(pocket ? 0 : 14*k);
         const char *names[] = {"YOU","ALLY","BRIDGE","CAVE","GEM","EXIT","FOE"};
-        const DisplayColor colors[] = {g->miner.id ? BLUE : RED,g->partner.id ? BLUE : RED,TIMBER,GATE,GEM,EXIT,FOE};
+        const DisplayColor colors[] = {g->miner.id ? BLUE : RED,g->partner.id ? BLUE : RED,TIMBER,GATE,GEM,g->boss_hp ? RED : EXIT,FOE};
         const int n = g->coop ? 7 : 6;
         for (int i=0; i<n; i++)
         {
@@ -276,12 +277,12 @@ void mine_menu_draw(const MineMenu *m, DisplaySurface *s, const MiniBombersGame 
             else if (j == 2) crossing(s,p,k);
             else if (j == 3) cave_marker(s,p,k);
             else mark(s,p,j == 1 || j == 5 ? 2*k : k,colors[j]);
-            label(s,211*k,y,names[j],font,WHITE,PANEL);
+            label(s,211*k,y,j==5 && g->boss_hp ? "LOCK" : names[j],font,WHITE,PANEL);
         }
     }
-    snprintf(buf,sizeof(buf),"TNT x%u",g->miner.tnt);
-    const char *names[] = {confirm ? "CANCEL" : "RESUME",confirm ? "LEAVE" : "HELP",buf,"LEAVE"};
-    const int count = confirm ? 2 : 4;
+    const char *names[] = {confirm ? "CANCEL" : "RESUME",confirm ? "LEAVE" : "HELP",
+        "KIT",k==2 ? "LOOT" : "LEAVE","LEAVE"};
+    const int count = confirm ? 2 : k==2 ? 5 : 4;
     for (int i=0; i<count; ++i)
     {
         const Rect b = button(s->width,s->height,count,i);

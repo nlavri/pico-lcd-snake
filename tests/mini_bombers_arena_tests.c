@@ -100,6 +100,24 @@ static void check_bridge_replay(void)
     compare();
     assert(g[0].miner.player_y==11 && g[1].miner.player_y==9);
     assert(g[1].miner.offset_y>0 && g[1].miner.offset_y<88);
+
+    // Share cash while each board records only its own miner's finds.
+    for (int i=0;i<2;i++)
+    {
+        g[i].tiles[12][8]=MINI_BOMBERS_TREASURE;
+        g[i].tiles[10][9]=MINI_BOMBERS_RELIC;
+        a[i].pickups=(MiniPickupLog){0};
+    }
+    const uint32_t cash=g[0].cash;
+    for (int t=0;t<5;t++)
+        for (side=0;side<2;side++)
+            arena_update(&a[side],&g[side],&api,side==1,
+                side ? -1920 : 0,side ? 960 : 1920,ARENA_TICK);
+    compare();
+    assert(g[0].cash==cash+400);
+    assert(a[0].pickups.recent[0].tile==MINI_BOMBERS_TREASURE);
+    assert(a[1].pickups.recent[0].tile==MINI_BOMBERS_RELIC);
+    assert(!a[0].pickups.recent[1].tile && !a[1].pickups.recent[1].tile);
 }
 
 static void check_preview(void)
@@ -390,4 +408,66 @@ int main(void)
     for (int i=0;i<10;i++) step(0);
     compare();
     assert(g[1].level==10 && g[1].coop && g[1].cash==1250);
+    arena_buy(&a[0],&g[0],MINI_LANTERN);
+    arena_buy(&a[1],&g[1],MINI_REMOTE);
+    for (int i=0;i<5;i++) step(0);
+    compare();
+    assert(g[0].miner.kit.lantern && !g[0].miner.kit.remote);
+    assert(g[1].miner.kit.remote && !g[1].miner.kit.lantern);
+    for (int i=0;i<50;i++) step(0);
+    arena_init(&a[1],false);
+    memset(&g[1],0,sizeof(g[1]));
+    for (int i=0;i<25;i++) step(0);
+    compare();
+    arena_buy(&a[1],&g[1],MINI_ARMOR);
+    for (int i=0;i<5;i++) step(0);
+    compare();
+    assert(g[1].miner.kit.armor==1 && g[1].miner.kit.remote==1);
+    for (int i=0;i<2;i++) arena_action(&a[i],&g[i]);
+    for (int i=0;i<10;i++) step(0);
+    assert(arena_tnt(&a[1],TOOL_REMOTE));
+    for (int i=0;i<15;i++) step(0);
+    compare();
+    assert(mini_has_remote(&g[1]) && !mini_has_remote(&g[0]));
+    // Diverge, drop both data and ACKs, and corrupt one chunk. The guest
+    // must discard the partial state and retry without advancing the host.
+    g[1].cash++;
+    for (int i=0;i<20 && !a[0].syncing;i++) step(0);
+    assert(a[0].syncing && a[1].syncing);
+    const uint32_t frozen=a[0].tick;
+    bool corrupted=false, retried=false;
+    for (int i=0;i<400 && a[0].syncing;i++)
+    {
+        assert(a[0].tick==frozen);
+        drop=i%7==3 ? 0 : i%5==1 ? 1 : -1;
+        if (a[1].chunk==8 && !corrupted)
+        {
+            g[1].tiles[1][1]^=1;
+            corrupted=true;
+        }
+        step(0);
+        if (corrupted && !a[1].chunk) retried=true;
+    }
+    drop=-1;
+    step(0); // Last host confirmation may itself have been dropped.
+    assert(corrupted && retried && !a[0].syncing && !a[1].syncing);
+    compare();
+    for (int i=0;i<40;i++) step(0);
+    // Cold guest reconnect, with a lower packet sequence and no game data.
+    arena_init(&a[1],false);
+    memset(&g[1],0,sizeof(g[1]));
+    for (int i=0;i<40 && !a[0].syncing;i++) step(0);
+    assert(a[0].syncing);
+    // Lose the guest again while the host is halfway through a transfer.
+    for (int i=0;i<40;i++) step(0);
+    assert(a[0].chunk>20);
+    arena_init(&a[1],false);
+    memset(&g[1],0,sizeof(g[1]));
+    for (int i=0;i<150 && a[0].syncing;i++) step(0);
+    assert(!a[0].syncing && !a[1].syncing && mini_has_remote(&g[1]));
+    compare();
+    assert(arena_tnt(&a[1],TOOL_TRIGGER));
+    for (int i=0;i<4;i++) step(0);
+    compare();
+    assert(!mini_has_remote(&g[1]));
 }

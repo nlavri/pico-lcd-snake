@@ -51,12 +51,13 @@ typedef enum MiniBombersTile
     MINI_BOMBERS_BARE,
     MINI_BOMBERS_BURNT_MARSH,
     MINI_BOMBERS_CHARRED_LOGS,
+    MINI_FEATURE,
 } MiniBombersTile;
 
 // Keep the persistent terrain in five bits and the fading ash in three.
 // No additional map or per-cell timers in the 8 KiB render snapshot.
 enum { MINI_BOMBERS_SCORCH_STEP = 32, MINI_BOMBERS_SCORCH_STAGES = 7 };
-_Static_assert(MINI_BOMBERS_CHARRED_LOGS < (int)MINI_BOMBERS_SCORCH_STEP, "terrain must fit");
+_Static_assert(MINI_FEATURE < (int)MINI_BOMBERS_SCORCH_STEP, "terrain must fit");
 
 static inline MiniBombersTile mini_bombers_terrain(uint8_t cell)
 {
@@ -105,10 +106,28 @@ typedef enum MiniBombersEquipment
     MINI_BOMBERS_EQUIPMENT_BLAST,
     MINI_BOMBERS_EQUIPMENT_FUSE,
     MINI_BOMBERS_EQUIPMENT_CAPACITY,
+    MINI_REMOTE, MINI_MINE, MINI_CLUSTER, MINI_MEGA,
+    MINI_ARMOR, MINI_BOOTS, MINI_LANTERN, MINI_PACK,
     MINI_BOMBERS_EQUIPMENT_COUNT,
 } MiniBombersEquipment;
 
 typedef uint32_t (*MiniBombersRandomSource)(void *context);
+
+// Inventory is saved by miner ID, independent of camera or peer order.
+typedef struct {
+    uint8_t remote, mine, cluster, mega, armor, boots, lantern, extra_tnt;
+} MiniKit;
+enum { TOOL_REMOTE=9, TOOL_MINE, TOOL_CLUSTER, TOOL_MEGA, TOOL_TRIGGER };
+enum { MINI_GEM_CASH=100, MINI_CART_CASH=75, MINI_CHEST_CASH=300 };
+// Local presentation only. Never include these entries in a peer snapshot.
+enum { MINI_PICKUP_COUNT=5, PICKUP_TNT=1, PICKUP_SPECIAL=2 };
+typedef struct {
+    uint8_t tile, x, y, awards, special;
+} MiniPickup;
+typedef struct {
+    MiniPickup recent[MINI_PICKUP_COUNT];
+    uint16_t remaining_ms;
+} MiniPickupLog;
 
 typedef struct MiniBombersBomb
 {
@@ -116,7 +135,8 @@ typedef struct MiniBombersBomb
     int8_t x;
     int8_t y;
     bool active;
-    uint8_t aim; // 0 is a round bomb. 1..8 run clockwise from grid north.
+    uint8_t aim; // 1..8 run clockwise from grid north.
+    uint8_t tool, owner;
 } MiniBombersBomb;
 
 enum { MINI_SPIDER, MINI_BAT, MINI_SLIME, MINI_BEETLE, MINI_ENEMY_KINDS };
@@ -127,7 +147,7 @@ typedef struct MiniBombersEnemy
     int8_t y;
     bool alive;
     uint8_t kind;
-    int8_t dx, dy;
+    int8_t dx : 4, dy : 4;
 } MiniBombersEnemy;
 
 typedef struct MiniBombersFlame
@@ -138,7 +158,7 @@ typedef struct MiniBombersFlame
 
 typedef struct MiniBombersMiner
 {
-    uint16_t invulnerable_ms;
+    uint16_t invulnerable_ms, down_ms, web_ms;
     int8_t player_x;
     int8_t player_y;
     uint8_t player_step;
@@ -147,8 +167,9 @@ typedef struct MiniBombersMiner
     int16_t remainder_x, remainder_y;
     uint16_t stride;
     int8_t facing_x, facing_y;
-    MiniBombersDirection player_facing;
+    uint8_t player_facing;
     uint8_t id, tnt;
+    MiniKit kit;
 } MiniBombersMiner;
 
 typedef enum { FIND_EXIT, GATHER_GEMS, HUNT, FIND_RELIC, DEFEAT_BOSS } MiniObjective;
@@ -188,8 +209,9 @@ typedef struct MiniBombersGame
     uint8_t level;
     int8_t spawn_x, spawn_y;
     uint8_t gems, kills, relics, boss_hp;
-    uint16_t boss_stun_ms;
-    MiniBombersStatus status;
+    uint16_t boss_stun_ms, warning_ms, cooldown_ms, region_ms;
+    int8_t target_x, target_y;
+    uint8_t status;
 } MiniBombersGame;
 
 // The waterfall pool remains diagonally adjacent after the gate is dug out.
@@ -229,6 +251,8 @@ const MiniMission *mini_mission(unsigned level);
 unsigned mini_region(unsigned level);
 const char *mini_region_name(unsigned level);
 const char *mini_boss_name(unsigned level);
+bool mini_danger(const MiniBombersGame *g,int x,int y);
+unsigned mini_trap_phase(const MiniBombersGame *g,int x,int y);
 unsigned mini_remaining(const MiniBombersGame *g);
 unsigned mini_exit_hint(const MiniBombersGame *g);
 bool mini_at_exit(const MiniBombersGame *g);
@@ -240,10 +264,16 @@ bool mini_bombers_game_move(
     MiniBombersDirection direction);
 bool mini_bombers_can_plant(const MiniBombersGame *game);
 bool mini_bombers_game_place_bomb(MiniBombersGame *game);
+bool mini_use_tool(MiniBombersGame *g, unsigned tool);
+unsigned mini_remote_count(const MiniBombersGame *g);
+static inline bool mini_has_remote(const MiniBombersGame *g) { return mini_remote_count(g)!=0; }
+void mini_refill(MiniBombersMiner *miner);
 bool mini_bombers_place_tnt(MiniBombersGame *game, unsigned aim);
 typedef struct { int8_t x, y; } BlastCell;
 unsigned mini_bombers_tnt_path(const MiniBombersGame *game, int x, int y,
     unsigned aim, BlastCell cells[MINI_BOMBERS_TNT_CELLS]);
+bool mini_walk_collect(MiniBombersGame *game, int sx, int sy,
+    bool iso, uint32_t elapsed_ms, MiniPickupLog *log);
 bool mini_bombers_walk(MiniBombersGame *game, int sx, int sy,
     bool iso, uint32_t elapsed_ms);
 void mini_bombers_preview_walk(MiniBombersGame *snapshot, int sx, int sy,

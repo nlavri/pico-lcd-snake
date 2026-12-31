@@ -1,6 +1,6 @@
 // The host picks the run. Guests always join the host's shop, regardless
 // of their own checkpoint. Both boards save their own copy at the exit.
-enum { RUN_CONTINUE, RUN_NEW, RUN_REGIONS, RUN_GUIDE };
+enum { RUN_CONTINUE, RUN_NEW, RUN_HOST, RUN_JOIN, RUN_REGIONS, RUN_GUIDE, RUN_COUNT };
 enum { START_RUN, START_REGIONS, START_GUIDE };
 
 static MineSave load_profile(bool coop)
@@ -42,11 +42,13 @@ static void checkpoint_win(MiniBombersAppState *s)
     const uint8_t next=final ? 0 : g->level+1;
     const unsigned region=mini_region(final ? g->level : next);
     if (region>s->unlocked) s->unlocked=region;
-    const MineSave save={
+    MineSave save={
         .level=next,.region=s->unlocked,.cash=g->cash,
         .lives=final ? g->lives : mini_shop_lives(g,next),
         .fuse_ms=g->bomb_fuse_ms,.radius=g->blast_radius,.capacity=g->bomb_capacity,
     };
+    memcpy(save.kits[0],&g->miner.kit,sizeof(MiniKit));
+    if (g->coop) memcpy(save.kits[1],&g->partner.kit,sizeof(MiniKit));
     s->save_failed=!platform_mine_save(g->coop,&save);
 #else
     (void)s;
@@ -80,8 +82,8 @@ static bool has_peers(const MiniBombersAppState *s)
 
 // Use the same row list and geometry for focus, drawing and touch.
 typedef struct {
-    int top, step, bottom, margin, count;
-    uint8_t items[MINI_REGIONS];
+    int top, step, bottom, margin, count, first, visible;
+    uint8_t items[RUN_COUNT > MINI_REGIONS ? RUN_COUNT : MINI_REGIONS];
 } StartLayout;
 
 static StartLayout start_layout(const MiniBombersAppState *s, int height)
@@ -97,8 +99,26 @@ static StartLayout start_layout(const MiniBombersAppState *s, int height)
     {
         if (s->profile.level) l.items[l.count++]=RUN_CONTINUE;
         l.items[l.count++]=RUN_NEW;
+        if (!s->hosting && has_peers(s))
+        {
+            l.items[l.count++]=RUN_HOST;
+            l.items[l.count++]=RUN_JOIN;
+        }
         if (s->unlocked) l.items[l.count++]=RUN_REGIONS;
         l.items[l.count++]=RUN_GUIDE;
+    }
+    l.visible=l.count;
+    if (big)
+    {
+        if (l.count==5) l.step=37;
+        if (l.count==6) l.step=34;
+    }
+    else if (s->start_page!=START_REGIONS && l.top+l.count*l.step+15>l.bottom)
+    {
+        // Keep the text full size and scroll only when saves add rows.
+        l.visible=(l.bottom-l.top-15)/l.step;
+        for (int i=l.visible;i<l.count;i++)
+            if (l.items[i]==s->cursor) l.first=i-l.visible+1;
     }
     return l;
 }
@@ -117,32 +137,25 @@ static AppResult start_input(MiniBombersAppState *s, const InputEvent *e)
     }
     const StartLayout l=start_layout(s,s->context->display_height);
     const bool regions=s->start_page==START_REGIONS;
-    const bool peer_keys=has_peers(s) && !s->hosting && !regions;
     if (key==INPUT_TOUCH)
     {
         const int width=s->context->display_width;
         if (e->y>=l.bottom)
-            key=peer_keys ? (e->x<width/2 ? INPUT_LEFT : INPUT_RIGHT) : INPUT_B;
+            key=INPUT_B;
         else
         {
             const int y=(int)e->y-l.top;
             if (e->x<l.margin || e->x>=width-l.margin || y<0 ||
-                y>=l.step*l.count || y%l.step>=l.step-(s->context->display_height>=300 ? 4 : 1)) return APP_RESULT_CONTINUE;
-            s->cursor=l.items[y/l.step];
+                y>=l.step*l.visible || y%l.step>=l.step-(s->context->display_height>=300 ? 4 : 1)) return APP_RESULT_CONTINUE;
+            s->cursor=l.items[l.first+y/l.step];
             key=INPUT_A;
         }
     }
     if (key==INPUT_B)
     {
         if (regions) { s->start_page=START_RUN; s->cursor=RUN_REGIONS; }
-        else if (s->hosting) select_profile(s,false);
+        else if (s->hosting) { select_profile(s,false); s->cursor=RUN_HOST; }
         else return APP_RESULT_HOME;
-    }
-    else if (peer_keys && (key==INPUT_LEFT || key==INPUT_RIGHT))
-    {
-        select_profile(s,true);
-        const bool join=key==INPUT_RIGHT;
-        if (join || (!s->profile.lives && !s->unlocked)) start_run(s,join,1,false);
     }
     else if (key==INPUT_UP || key==INPUT_DOWN)
     {
@@ -153,6 +166,12 @@ static AppResult start_input(MiniBombersAppState *s, const InputEvent *e)
     else if (key==INPUT_CLICK || key==INPUT_A)
     {
         if (regions) start_run(s,false,1+s->cursor*MINI_REGION_SIZE,false);
+        else if (s->cursor==RUN_HOST || s->cursor==RUN_JOIN)
+        {
+            const bool join=s->cursor==RUN_JOIN;
+            select_profile(s,true);
+            if (join || (!s->profile.lives && !s->unlocked)) start_run(s,join,1,false);
+        }
         else if (s->cursor==RUN_REGIONS) { s->start_page=START_REGIONS; s->cursor=s->unlocked; }
         else if (s->cursor==RUN_GUIDE) { s->start_page=START_GUIDE; s->help_page=0; }
         else if (s->cursor==RUN_CONTINUE) start_run(s,false,s->profile.level,true);
@@ -179,13 +198,16 @@ static void draw_start(const MiniBombersAppState *s, DisplaySurface *d, bool iso
     {
         const char *mode=s->hosting ? "TEAM" : "SOLO";
         if (regions) snprintf(line,sizeof(line),"%s   /   Fresh start at region entrance",mode);
-        else if (s->profile.level) snprintf(line,sizeof(line),"%s   /   %s",mode,mini_region_name(s->profile.level));
-        else snprintf(line,sizeof(line),"%s   /   %s",mode,s->profile.lives ? "Campaign cleared" : "15 mines   /   5 regions");
+        else if (s->cursor==RUN_HOST || s->cursor==RUN_JOIN)
+            strcpy(line,"CO-OP   /   Direct Wi-Fi");
+        else if (s->cursor==RUN_GUIDE) strcpy(line,"Controls and objectives");
+        else if (s->cursor==RUN_CONTINUE) snprintf(line,sizeof(line),"%s   /   %s",mode,mini_region_name(s->profile.level));
+        else snprintf(line,sizeof(line),"%s   /   %s",mode,s->profile.lives && !s->profile.level ? "Campaign cleared" : "15 mines   /   5 regions");
         centered(d,41,line,DISPLAY_FONT_SMALL,cyan,bg);
     }
-    for (int i=0;i<l.count;++i)
+    for (int i=0;i<l.visible;++i)
     {
-        const int y=l.top+i*l.step, item=l.items[i];
+        const int y=l.top+i*l.step, item=l.items[l.first+i];
         const bool focus=item==s->cursor;
         const DisplayColor fill=focus ? gold : panel;
         const char *label;
@@ -196,33 +218,38 @@ static void draw_start(const MiniBombersAppState *s, DisplaySurface *d, bool iso
             label=line;
         }
         else if (item==RUN_NEW) label="New Game";
+        else if (item==RUN_HOST) label="Host Co-op";
+        else if (item==RUN_JOIN) label="Join Co-op";
         else if (item==RUN_REGIONS) label="Region Select";
         else label="How to Play";
         display_fill_rectangle(d,l.margin,y,w-2*l.margin,l.step-(big ? 4 : 1),fill);
-        centered(d,y+(big ? 7 : 1),label,font,focus ? bg : DISPLAY_COLOR_WHITE,fill);
+        centered(d,y+(big ? (l.step-24)/2 : 1),label,font,focus ? bg : DISPLAY_COLOR_WHITE,fill);
+    }
+    if (l.visible<l.count)
+    {
+        const int track=l.step*l.visible;
+        display_fill_rectangle(d,w-4,l.top,3,track,panel);
+        display_fill_rectangle(d,w-4,l.top+l.first*track/l.count,3,l.visible*track/l.count,cyan);
     }
     if (!regions)
     {
-        if (l.count==2) exit_legend(d,iso,big ? 179 : 75);
+        if (big && l.count<=4) exit_legend(d,iso,(l.top+l.count*l.step+l.bottom)/2);
+        else if (!big && l.count==2) exit_legend(d,iso,75);
         if (s->cursor==RUN_CONTINUE)
             snprintf(line,sizeof(line),"$%lu   Lives %u   Blast %u",(unsigned long)s->profile.cash,s->profile.lives,s->profile.radius);
+        else if (s->cursor==RUN_HOST) strcpy(line,"Create a Wi-Fi game");
+        else if (s->cursor==RUN_JOIN) strcpy(line,"Find a nearby host");
         else if (s->cursor==RUN_REGIONS) strcpy(line,"Start with fresh equipment");
-        else if (s->cursor==RUN_GUIDE) strcpy(line,"Controls and objectives");
+        else if (s->cursor==RUN_GUIDE) strcpy(line,"Movement, gear and goals");
         else if (s->profile.level) strcpy(line,"Replaces save on mine clear");
         else if (s->profile.lives) strcpy(line,"Campaign cleared!");
-        else strcpy(line,"Dig for the green exit");
-        centered(d,big ? 231 : 96,line,big ? DISPLAY_FONT_COMPACT : DISPLAY_FONT_SMALL,cyan,bg);
-        if (big) centered(d,253,"Up / Down   Select      BTN1   Confirm      BTN2   Back",DISPLAY_FONT_SMALL,DISPLAY_COLOR_WHITE,bg);
+        else strcpy(line,s->hosting ? "Start a new team game" : "Start a solo game");
+        if (!big) centered(d,l.top+l.visible*l.step+3,line,DISPLAY_FONT_SMALL,cyan,bg);
     }
     display_fill_rectangle(d,0,l.bottom,w,d->height-l.bottom,panel);
-    const int y=l.bottom+(big ? 13 : 2);
-    if (!s->hosting && !regions && has_peers(s))
-    {
-        display_fill_rectangle(d,w/2-1,l.bottom,2,d->height-l.bottom,bg);
-        const char *host=big ? "< Left   Host" : "< Host";
-        const char *join=big ? "Join   Right >" : "Join >";
-        display_draw_text_with_font(d,(w/2-display_text_width(host,font))/2,y,host,font,gold,panel);
-        display_draw_text_with_font(d,w/2+(w/2-display_text_width(join,font))/2,y,join,font,cyan,panel);
-    }
-    else centered(d,y,big ? "BTN2   Back" : "A Select   B Back",font,cyan,panel);
+    if (big && !regions)
+        centered(d,l.bottom+4,line,DISPLAY_FONT_COMPACT,cyan,panel);
+    centered(d,l.bottom+(big ? (regions ? 16 : 27) : 2),
+        big ? "Up / Down   Select      BTN1   Confirm      BTN2   Back" : "A Select   B Back",
+        big ? DISPLAY_FONT_SMALL : font,DISPLAY_COLOR_WHITE,panel);
 }

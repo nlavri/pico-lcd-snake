@@ -98,7 +98,7 @@ class Pair:
             samples.append(reports)
         return samples
 
-    def run(self, seconds, top_down, serial):
+    def run(self, seconds, top_down, serial, rejoin):
         self.read(0.2)
         replies = self.query("?", "SELFTEST ")
         require(all(s.startswith("SELFTEST v1 launcher=1") for s in replies), "Start both boards in the test launcher")
@@ -205,6 +205,21 @@ class Pair:
                 data = [row[i] for row in samples if row[i]["stickMs"] > 200]
                 fps = 1000 * sum(r["frames"] for r in data) / sum(r["ms"] for r in data)
                 print(f"{name} moving {fps:.1f} FPS, worst gap {max(r['gapMax'] for r in data)} ms")
+            if rejoin:
+                # The guest discards its entire arena. The host must preserve
+                # the active mine, including the RNG and inventory.
+                before_rejoin = max(self.checked)
+                self.send("q", 1)
+                self.read(2)
+                self.send("j" if top_down else "J", 1)
+                self.wait_phase("restore", 24)
+                self.wait_phase("mine", 30)
+                self.read(1)
+                restored = self.check()
+                require(max(self.checked) > before_rejoin and
+                        all(s["lives"] == final[0]["lives"] for s in restored),
+                        "No matching checkpoint after guest rejoin")
+                print("Fresh guest rejoined the active mine", flush=True)
         finally:
             self.send("q")
             self.read(1)
@@ -218,6 +233,7 @@ def main():
     parser.add_argument("--seconds", type=int, default=5, choices=range(1, 56), metavar="1..55")
     parser.add_argument("--top-down", action="store_true", help="Run the top-down game instead of ISO")
     parser.add_argument("--serial-display", action="store_true", help="Wait for DMA before drawing each frame")
+    parser.add_argument("--rejoin", action="store_true", help="Discard and rejoin the guest session")
     parser.add_argument("--swap", action="store_true", help="Repeat with reversed host and guest")
     parser.add_argument("--log", type=Path, default=Path("build/coop-selftest.log"))
     args = parser.parse_args()
@@ -234,7 +250,7 @@ def main():
             print("Host", args.host if order == ports else args.guest, flush=True)
             print("RUN", time.time(), "top-down" if args.top_down else "iso",
                   "swapped", order != ports, "serial", args.serial_display, file=log)
-            Pair(order, log).run(args.seconds, args.top_down, args.serial_display)
+            Pair(order, log).run(args.seconds, args.top_down, args.serial_display, args.rejoin)
     print("PASS")
 
 

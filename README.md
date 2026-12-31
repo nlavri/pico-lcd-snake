@@ -119,7 +119,7 @@ blast roaming monsters, and uncover the hidden exit. A pre-mission shop spends
 cash on blast range, fuse speed, and simultaneous-bomb capacity. The animated
 top-down miner faces and walks in the joystick direction. The joystick moves,
 BTN1 places a bomb, BTN2 opens the map, and holding BTN1+BTN2 returns home. Tap
-**BOMB** or **TNT** in the EP-0172 HUD for direct access. Its
+**BOMB** or **KIT** in the EP-0172 HUD for direct access. Its
 transient state is released when returning to the launcher.
 
 Choose **Mini Bombers ISO** for a lantern-lit dungeon with a cloaked miner,
@@ -127,15 +127,14 @@ raised stone walls and textured earth. Both views have clusters of solid rock
 and a single winding mine track. Look for old retaining walls at the entrance,
 along the track and beside waterfalls. In ISO, broken brickwork and timber
 braces mark the old workings. Iron lamps hang on dry sections of masonry.
-The blocks match the local stone. Only directional TNT can tunnel through
-solid rock. Monsters can follow the track too.
+The blocks match the local stone. Directional TNT and Mega TNT can break solid rock. Monsters can follow the track too.
 
 Mines have zero to four winding rivers. Each has two permanent wooden
 bridges with dirt tracks on both banks. At the edges, the water fades into an impassable chasm.
 Rivers, lakes and waterfall pools block miners, spiders and beetles.
 Shallow puddles are safe. Reedy marshes slow you to 60% speed.
 Look for an orange timber gate beside a waterfall. Dig or blast through the
-split boards to reach a chest worth $300 and one extra TNT charge. Each mine
+split boards to reach a chest with $300, one extra TNT charge and a special explosive. Each mine
 has one to three of these 5×3 chambers. Step into the doorway to see inside.
 In ISO, the roof and front walls turn translucent. Step out and the roof
 looks solid again. The open frame stays visible for your return. In co-op,
@@ -189,7 +188,19 @@ Gems give a direction at 25%, a search area on the map at 50%, a smaller
 area and a visible exit on explored ground at 75%, and the exact location
 at 100%. Blasted gems count toward the goal and survey but pay no cash.
 Completing a gem, combat or chest goal immediately marks the exact exit.
-The large pink square on a guardian map tracks the boss.
+The large pink square on a guardian map tracks the boss. On mines **3, 6, 9,
+12 and 15**, a grate and padlock cover the exit until the guardian dies.
+Even a complete gem survey leaves that lock in place. Step out of the gold
+warning diamonds before they turn red. Hitting a guardian cancels its attack.
+At one HP the guardian attacks more often and gives less warning.
+
+| Region | Terrain | Guardian attack |
+| --- | --- | --- |
+| Abandoned Mines | Walk over old carts for $75 | Webs briefly stop movement |
+| Flooded Depths | Shallow runoff slows movement | A central splash and an outer ring |
+| Crystal Caverns | Purple crystals add a short burst to a blast | Diagonal shards |
+| Forgotten Kingdom | Spikes turn amber before rising | A hammer blow in four directions |
+| Infernal Depths | Vents glow before erupting | A circular patch of cinders |
 
 Cash, equipment and lives carry over between mines. Each new region restores
 one life in solo or two in co-op, up to three or six respectively. Defeat
@@ -202,7 +213,9 @@ automatically when needed. Leave more room to escape in mud.
 Use **Up/Down** to select a row and **BTN1** or **A** to confirm. The
 EP-0172 also accepts taps. **Continue** appears after your first cleared mine
 and opens the next shop with your cash, remaining lives, blast range, fuse
-and bomb capacity. Each mine starts with two TNT charges per miner.
+and bomb capacity. Both miners keep personal equipment and unspent special
+charges. Each miner gets two fresh directional TNT charges per mine. Older
+checkpoints start with empty personal kits.
 
 **New Game** starts at mine 1. **Region Select** starts with fresh gear at
 any unlocked region. Either choice keeps your existing checkpoint until you
@@ -216,6 +229,28 @@ mid-mine, Continue generates a fresh layout for the last saved shop.
 Purchases and exploration since that checkpoint are lost. If power fails
 during a write, the last intact checkpoint remains available.
 
+### Equipment
+
+Move up/down through the shop or use left/right to page. Cash, blast radius,
+fuse and simultaneous bomb capacity belong to the team. Other purchases
+belong to the buyer. **Armor** absorbs one hit per layer. **Boots** raise
+mud and runoff speed from 60% to 90%. The **Lantern** reveals more ground
+as you walk. A **TNT pack** adds two charges. Extra TNT gets used first.
+
+Open **Kit** to see how many charges you have and select a tool. On the
+EP-0172, the HUD shows remaining armor layers, boots and lamp status.
+Green means equipped, and **--** means absent. **TNT x2** under **Kit**
+means two directional charges. **Detonate** counts your planted remotes. The Waveshare stick click still goes straight to
+aiming when you have only TNT.
+
+- **Remote** stays planted until you select **Detonate**. This fires all
+  your remotes. A nearby blast can set them off earlier.
+- **Proximity** arms in one second and fires when a monster is on its tile
+  or one step away. Press the bomb button on your own trap to pick it up.
+- **Cluster** sends four bursts along open passages after 1.5 seconds.
+- **Mega TNT** breaks nearby rock after 1.5 seconds. The map rim, sealed
+  chambers, deep water and waterfall supports survive.
+
 ### Directional TNT
 
 Each miner starts each mine with two charges. The miner who opens a chest
@@ -225,11 +260,11 @@ ahead, or three diagonally with room to walk through the corners. Step aside
 after planting. Deep water, waterfall supports, sealed chambers and the outer
 rim stop the blast. Bridges survive. Regular bombs and TNT trigger each other.
 
-- On EP-0172, tap **TNT** in the HUD or press **BTN2**, select **TNT** and
-  press **BTN1**. Point the stick in any of eight screen directions. Release
+- On EP-0172, tap **KIT** in the HUD or press **BTN2**, select **Kit** and
+  press **BTN1**. Select **TNT** and point the stick in any of eight screen directions. Release
   it to keep your aim. Press **BTN1** to plant or **BTN2** to cancel.
-- On the 1.14-inch Waveshare, click the stick to switch between bombs and
-  TNT. Tap left/right to rotate the preview. Press **A** to plant or **B**
+- On the 1.14-inch Waveshare, click the stick to open **Kit**. With TNT
+  selected, tap left/right to rotate the preview. Press **A** to plant or **B**
   to cancel. In normal play **B** opens the map.
 - Gold markers show the planned path on explored ground. Red markers warn
   both miners after planting. Planting returns you to regular bombs.
@@ -244,7 +279,12 @@ bridge. An orange arch appears when you discover a cave entrance and stays
 the same after you open the gate or take the chest. The map also shows gems,
 monsters and uncovered exits. The grid in the fog marks unexplored ground.
 
-Tap **Resume**, **Help**, **TNT** or **Leave**, or move the joystick and press
+On the EP-0172, collecting a gem, cart or chest briefly shows its icon and
+what you received. Choose **Loot** on the map for your five latest finds
+in this mine. In co-op the cash is shared and the gear goes to the finder.
+The history stays on this board and resets with the next mine.
+
+Tap a menu button or move the joystick and press
 **BTN1**. **BTN2** backs out of a submenu or resumes play from the map.
 Leaving requires confirmation and returns to the launcher. Solo play pauses.
 In co-op your miner stops moving while the team keeps playing. Bomb fuses
@@ -256,17 +296,20 @@ Open either Mini Bombers view on each Wi-Fi board. A Pico W with the
 Waveshare 1.14 can host or join a Pico 2 W with the EP-0172. Flash the
 matching build for each board from the same revision.
 
+Move **Up/Down** and confirm with **A** or **BTN1**, or tap a row on the
+EP-0172. The 1.14-inch menu scrolls when saved games add more choices.
+
 On the Waveshare, choose **How to Play** and press **Up** or **Down** to
 page through the guide.
 The same guide is available from **B** → **Help** in the mine. **A** and
 **B** on this display correspond to **BTN1** and **BTN2** below.
 
-1. Push **left** on one board to host. If you have co-op progress, choose
+1. Select **Host Co-op** on one board. If you have co-op progress, choose
    **Continue**, **New Game** or an unlocked region.
-2. Push **right** on the other to join automatically. No PIN is needed.
+2. Select **Join Co-op** on the other board. No PIN is needed.
 3. The team shop opens automatically when the boards connect.
    Tap an upgrade or select it with up/down and press
-   **BTN1**. Both players spend the same cash and share all upgrades.
+   **BTN1**. Check the footer for **Team** or **Personal** before buying.
    Press **BTN2** or tap the footer when finished. Both players must be ready.
 4. Move the red host and blue guest with the joysticks. The two views can
    be different. **BTN2** cancels joining or opens the map during play.
@@ -280,7 +323,10 @@ during play and the firmware attempts to reconnect on exit.
 Dig with the joystick and press **BTN1** to plant a timed bomb. The team
 starts with two shared bomb slots and can upgrade to four in the shop.
 Blasts can trigger nearby bombs and hurt either miner. You share six lives, cash,
-explored terrain and treasure. Each miner respawns separately.
+explored terrain and treasure. Reach a downed teammate within four seconds
+by standing on their tile or one step away. This restores the spent life.
+Otherwise they respawn at camp. If both go down, both return immediately.
+Running out of lives ends the attempt.
 
 The optional [two-board hardware self-test](docs/architecture/mini-bombers-plan.md#two-board-hardware-self-test)
 drives both Picos over USB, compares shared game state and tests recovery
@@ -292,8 +338,9 @@ their color, red for the host or blue for the guest.
 
 Either miner can press **BTN1** on the exit once the team has met its goal. The host presses
 **BTN1** to open the next shop or retry after defeat. Cash, remaining lives
-and equipment carry over after a win. Defeat restarts the region. If a board leaves the game,
-leave on the other board too and pair again to start a new session.
+and equipment carry over after a win. Defeat restarts the region. If the guest leaves or reboots, keep the host in the mine and choose **Join Co-op**
+on the guest. The host pauses while **Restoring mine** copies the current game.
+If the host shuts down, start from the last completed mine with **Continue**.
 
 The Temperature app samples the RP2040 internal sensor twice per second. Its
 large reading moves through a violet, blue, cyan, green, yellow, orange, and red

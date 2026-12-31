@@ -9,6 +9,7 @@ typedef struct {
     uint32_t cash;
     uint16_t fuse_ms;
     uint8_t level, lives, radius, capacity, region, reserved;
+    uint8_t kits[2][8]; // Local miner first so changing hosts preserves ownership.
 } MineSave;
 
 bool platform_mine_load(bool coop, MineSave *out);

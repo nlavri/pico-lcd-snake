@@ -17,7 +17,9 @@ for direct Wi-Fi co-op.
 
 Implemented in the first playable adaptation:
 
-- a scrolling 96 x 64 destructible mine with 12-pixel EP-0172 tiles;
+- a scrolling 96 x 64 destructible mine with 12-pixel top-down tiles on the
+  Pico 2 W EP-0172 and Waveshare 1.14. The Waveshare shows 20 by 9 tiles
+  below the HUD and uses a 16-pixel miner;
 - compact bit-packed fog of war that opens around the player;
 - zero to four rivers with two crossings each. The miner's footprint
   and guest preview both stop at deep water. Puddles and bridges are walkable.
@@ -61,7 +63,11 @@ simulation RNG draw and uses fog bits for the connectivity pass. Solo uses
 the Pico SDK's `get_rand_32()` to draw fresh seeds after a reboot.
 Co-op derives its seed from the shared room and round. The generator places
 both miners together and reserves an exit at least 52 cardinal steps away.
-Only the initial mine has no prerequisite. Either miner can confirm departure.
+Only the initial mine has no prerequisite. Either miner can confirm departure
+when the goal is complete and both are standing. Every third mine checks
+guardian HP even after the exit has been uncovered. Regional objects share
+one terrain ID. Attack warnings, hazards and rescue timers use simulation
+time, with no second terrain layer.
 
 The miner runs at six cells per second on dry ground and 3.6 in mud.
 Enemy steps shorten from 440 to 300 ms over 15 mines. Guardians occupy the
@@ -77,7 +83,9 @@ waits for the guest's turn acknowledgement before sending the next round.
 Each board saves locally when it processes the win. An acknowledgement
 confirms simulation. Each board reports any flash error locally.
 
-Each record holds both profiles, a format tag, generation and checksum.
+Each PMB2 record holds both profiles, a format tag, generation and checksum.
+Each profile stores two eight-byte kits, local miner first. PMB1 records
+remain readable and acquire empty kits on the next successful save.
 Writes alternate between two sectors at 0x1fc000 on 2 MiB boards or
 0x3be000 on 4 MiB boards, below preferences, credentials and Doom saves.
 The previous sector survives an interrupted write. The firmware overlap
@@ -92,8 +100,12 @@ and writes so automated games cannot replace personal progress.
   (Implemented.)
 - Render the miner as a directional, two-frame top-down walking character.
   (Implemented.)
-- Track a small inventory with multiple bomb and weapon types.
-- Give additional items distinct blast shapes, costs, and tactical uses.
+- Store remote, proximity, cluster, Mega TNT, armor, boots, lantern and
+  spare TNT counts per miner. See [equipment](../../README.md#equipment).
+- The EP-0172 HUD reads the local miner's kit. Only confirmed movement
+  records pickups. The five most recent finds live outside the shared
+  simulation, so they add no bytes to packets or checkpoints. Starting a
+  mine clears the list.
 - Add several generated levels with increasing monster density and terrain
   variation while retaining cash and inventory between levels. (Implemented
   as a 15-mine campaign with a shop between mines.)
@@ -105,8 +117,8 @@ and writes so automated games cannot replace personal progress.
 - Separate deterministic simulation ticks from rendering and physical input.
 - Define compact input, snapshot, round-start, and checksum packets.
 - Keep Wi-Fi active while Mini Bombers owns the shared transient app state.
-- Left opens host options when progress exists. Hosting starts a temporary
-  WPA2 access point. Right scans for a compatible
+- **Host Co-op** opens host options when progress exists. Hosting starts a temporary
+  WPA2 access point. **Join Co-op** scans for a compatible
   room and connects immediately, retrying discovery once if needed.
   The room identifier seeds the mine and filters other sessions. Its public
   passphrase offers no player authentication. Back cancels the link.
@@ -124,14 +136,25 @@ and writes so automated games cannot replace personal progress.
 - Co-op uses the room and round numbers to seed identical mines. Each board
   runs 33 ms simulation ticks in host-first order and follows its local miner.
   The guest sends stick axes, projection, bomb counter and applied tick.
-  In the mine, guest bytes 16 and 17 repeat the TNT request number and
-  grid direction until the turn arrives. The host deduplicates requests
+  In the mine, guest bytes 16 and 17 repeat a tool request number and
+  tool code (1–8 for directional TNT, 9–13 for the four specials and trigger) until the turn arrives. The host deduplicates requests
   and records the direction in the existing action byte. Each miner has two
   charges per level. Preview and detonation use the same bounded trace.
   The host and guest can aim in different screen projections.
   The host orders inputs and repeats sixteen turns in a 112-byte payload. It
   pauses before overwriting an unacknowledged turn. Short outages recover
-  through replay. Rejoining from a fresh game requires a new session.
+  through replay.
+- Every 16 ticks the guest returns a tick and state digest in bytes 18–25.
+  Both peers hash in host order, including the simulation RNG and excluding
+  process-local pointers. Two saved digests cover the replay window. A
+  mismatch or a fresh guest request pauses play for an authoritative copy.
+  Each packet holds 88 bytes of the frozen game and 24 bytes of metadata.
+  The guest acknowledges the next expected chunk. It stages the data in
+  the existing game allocation with drawing, input and checkpointing disabled.
+  A failed checksum restarts the transfer. After verification the guest
+  restores local RNG pointers, swaps miners, and awaits host confirmation.
+  Both ARM targets use the same structure layout. Bump the protocol when
+  that layout changes. Host power loss still requires the last saved shop.
 - The host clock runs independently of packet arrivals. It reuses the last
   stick position for up to 100 ms, then treats the guest stick as centered.
   A slow frame can run up to four simulation ticks. The guest applies new
@@ -166,7 +189,7 @@ canonical controls so both single-player and multiplayer behave consistently.
 The host-side route test floods from spawn using the miner's collision rules.
 It checks access to all walkable and diggable cells, the exit and each bridge
 without adding a route buffer to the firmware. Both boards need the same
-simulation rules. Peer version 10 and the `MB10-` SSID prefix exclude older
+simulation rules. Peer version 11 and the `MB11-` SSID prefix exclude older
 firmware. Run `scripts/test_mini_bombers.sh` from the repository root.
 Set `SANITIZE=1` to check memory access and undefined behavior.
 
@@ -179,6 +202,10 @@ last fade step, and the render snapshot still fits in 8 KiB.
 Each milestone must keep the pure game engine host-testable, build all three
 EP-0172 presets, remain within flash/SRAM budgets, and pass an extended run on
 Pico 2 W before it is merged.
+
+With the two-board lab build, add --rejoin --seconds 20 --swap to
+the USB self-test to discard a live guest, restore it, check matching
+simulation checkpoints and repeat with the roles reversed.
 
 ## USB diagnostics
 

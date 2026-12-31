@@ -5,7 +5,7 @@
 
 // Both boards must agree on mine generation, collision rules and TNT actions.
 // Bump this when the simulation or packet layout becomes incompatible.
-enum { PEER_GAME_VERSION = 10 };
+enum { PEER_GAME_VERSION = 11 };
 
 // Keep a channel fixed for a room's lifetime. USB diagnostics may select
 // the next host channel while idle, including the SDK default for comparison.
@@ -130,7 +130,7 @@ static void peer_status(PeerStatus status)
 static int find_game(void *ctx, const cyw43_ev_scan_result_t *r)
 {
     (void)ctx;
-    if (!r || r->ssid_len != 9 || memcmp(r->ssid,"MB10-",5)) return 0;
+    if (!r || r->ssid_len != 9 || memcmp(r->ssid,"MB11-",5)) return 0;
     unsigned room = 0;
     for (int i = 5; i < 9; i++)
     {
@@ -244,7 +244,7 @@ static bool peer_poll(void)
     if (status == PEER_STARTING || status == PEER_SEARCHING)
     {
         if (!room) { peer_status(PEER_FAILED); return true; }
-        snprintf(ssid,sizeof(ssid),"MB10-%04u",room);
+        snprintf(ssid,sizeof(ssid),"MB11-%04u",room);
         snprintf(password,sizeof(password),"MiniBombers-%04u",room);
         if (host)
         {
@@ -360,7 +360,7 @@ static bool peer_poll(void)
             taskENTER_CRITICAL();
             peer.stats.rejoin_attempts++;
             taskEXIT_CRITICAL();
-            snprintf(ssid,sizeof(ssid),"MB10-%04u",room);
+            snprintf(ssid,sizeof(ssid),"MB11-%04u",room);
             snprintf(password,sizeof(password),"MiniBombers-%04u",room);
             cyw43_arch_wifi_connect_async(ssid,password,CYW43_AUTH_WPA2_AES_PSK);
         }

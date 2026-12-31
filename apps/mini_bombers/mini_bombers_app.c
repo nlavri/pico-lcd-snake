@@ -52,7 +52,7 @@ bool mini_bombers_stats(const void *memory, MiniBombersStats *stats)
     if (!s->multiplayer) return false;
     const Arena *a = &s->arena;
     *stats = (MiniBombersStats){
-        .phase = !a->playing ? "lobby" : a->launching && a->shopping ? "launch" :
+        .phase = a->syncing || a->request_sync ? "restore" : !a->playing ? "lobby" : a->launching && a->shopping ? "launch" :
             a->shopping ? (a->done ? "ready" : "shop") :
             s->menu.page==MENU_TNT ? "aim" : s->menu.page ? "map" : "mine",
         .host = a->host, .tick = a->tick, .received = a->link.received,
@@ -76,6 +76,7 @@ static void reset_game(MiniBombersAppState *state, bool advance)
         mini_begin(&state->game,game_random,NULL,false,
             !advance && state->game.status==MINI_BOMBERS_LOST ? mini_next_level(&state->game) : 1);
     state->held_directions = 0;
+    state->arena.pickups=(MiniPickupLog){0};
     state->shop_visible = true;
 }
 
@@ -92,6 +93,7 @@ static bool mini_bombers_start(void *state_memory, AppContext *context)
     state->click_switch = !context->analog_stick && context->display_height==135;
     state->multiplayer = false;
     state->scenery_ms = 0;
+    state->arena.pickups=(MiniPickupLog){0};
     state->held_directions=0;
     state->save_failed=false;
     state->saved_win=false;
@@ -186,10 +188,21 @@ static void steering(const MiniBombersAppState *s, int *x, int *y)
     *y=1900 * (!!(held & DIRECTION_DOWN) - !!(held & DIRECTION_UP));
 }
 
+static void diamond(DisplaySurface *s, int x, int y, int h, DisplayColor color);
+static void mission_text(char *, size_t, const MiniBombersGame *, bool, bool);
+#include "equipment.inc"
+
 static AppResult dispatch_event(void *state_memory, const InputEvent *event, bool iso)
 {
     MiniBombersAppState *state = state_memory;
     if (state->start_visible) return start_input(state,event);
+    if (state->multiplayer && (state->arena.syncing || state->arena.request_sync))
+    {
+        if (event->button!=INPUT_B || event->action!=INPUT_PRESSED) return APP_RESULT_CONTINUE;
+        stop_game(state);
+        return mini_bombers_start(state,state->context) ? APP_RESULT_REDRAW : APP_RESULT_HOME;
+    }
+    if (state->menu.page==MENU_KIT) return kit_input(state,event);
     if (state->menu.page==MENU_TNT) return aim_event(state,event,iso);
     if (state->click_switch && state->menu.page==MENU_HELP &&
         (event->button==INPUT_UP || event->button==INPUT_DOWN))
@@ -206,9 +219,8 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
         if (state->menu.page==MENU_HELP) state->help_page=0;
         if (state->menu.page==MENU_TNT)
         {
-            if (state->game.status!=MINI_BOMBERS_PLAYING || !state->game.miner.tnt)
-                state->menu=(MineMenu){.page=MENU_MAP,.selected=2};
-            else state->aim=3;
+            if (state->game.status==MINI_BOMBERS_PLAYING) open_kit(state);
+            else state->menu=(MineMenu){.page=MENU_MAP,.selected=2};
         }
         return result;
     }
@@ -219,10 +231,7 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
          (event->button==INPUT_TOUCH && event->y<40 && state->context->display_width>=400 &&
           event->x>=state->context->display_width-166 && event->x<state->context->display_width-90)))
     {
-        if (!state->game.miner.tnt) return APP_RESULT_CONTINUE;
-        state->held_directions=0;
-        state->menu=(MineMenu){.page=MENU_TNT};
-        state->aim=3;
+        open_kit(state);
         return APP_RESULT_REDRAW;
     }
     if (in_mine && event->button == INPUT_B && event->action == INPUT_PRESSED)
@@ -247,33 +256,7 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
         if (event->action != INPUT_PRESSED && event->action != INPUT_REPEAT)
             return APP_RESULT_CONTINUE;
         if (a->stalled && event->button != INPUT_B) return APP_RESULT_CONTINUE;
-        if (!a->stalled && a->playing && a->shopping)
-        {
-            if (event->action != INPUT_PRESSED || a->done) return APP_RESULT_CONTINUE;
-            const int count = MINI_BOMBERS_EQUIPMENT_COUNT;
-            if (event->button == INPUT_B || (event->button == INPUT_TOUCH &&
-                event->y >= state->context->display_height-50))
-                arena_action(a,&state->game);
-            else if (event->button == INPUT_UP || event->button == INPUT_DOWN)
-                state->shop_selection = (state->shop_selection +
-                    (event->button == INPUT_UP ? count-1 : 1)) % count;
-            else if (event->button == INPUT_A || event->button == INPUT_CLICK)
-                arena_buy(a,&state->game,state->shop_selection);
-            else if (event->button == INPUT_TOUCH)
-            {
-                const bool large = state->context->display_height >= 300;
-                const int y = event->y-(large ? 92 : 55);
-                const int height = large ? 52 : 31;
-                const int margin = large ? 24 : 6;
-                if (y >= 0 && y < height*count && y%height < height-6 &&
-                    event->x >= margin && event->x < state->context->display_width-margin)
-                {
-                    state->shop_selection = y/height;
-                    arena_buy(a,&state->game,state->shop_selection);
-                }
-            }
-            return APP_RESULT_REDRAW;
-        }
+        if (!a->stalled && a->playing && a->shopping) return shop_input(state,event);
         if (event->button == INPUT_B && event->action == INPUT_PRESSED)
         {
             stop_game(state);
@@ -286,30 +269,9 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
             state->game.status==MINI_BOMBERS_PLAYING))) arena_action(a,&state->game);
         return APP_RESULT_REDRAW;
     }
+    if (state->shop_visible) return shop_input(state,event);
     if (event->button == INPUT_TOUCH && event->action == INPUT_PRESSED)
     {
-        if (state->shop_visible)
-        {
-            if (event->y >= state->context->display_height - 50)
-            {
-                state->shop_visible = false;
-                return APP_RESULT_REDRAW;
-            }
-            const int first_y = state->context->display_height >= 300
-                ? 92 : 55;
-            const int row_height = state->context->display_height >= 300
-                ? 52 : 31;
-            const int selection = ((int)event->y - first_y) / row_height;
-            if (event->y >= first_y && selection >= 0 &&
-                selection < MINI_BOMBERS_EQUIPMENT_COUNT)
-            {
-                state->shop_selection = (uint8_t)selection;
-                mini_bombers_game_buy_upgrade(
-                    &state->game, (MiniBombersEquipment)selection);
-                return APP_RESULT_REDRAW;
-            }
-            return APP_RESULT_CONTINUE;
-        }
         const uint16_t hud_height = state->context->display_height >= 300 ? 40 : 27;
         if (event->y < hud_height && event->x >= state->context->display_width - 90)
         {
@@ -319,36 +281,6 @@ static AppResult dispatch_event(void *state_memory, const InputEvent *event, boo
         return APP_RESULT_CONTINUE;
     }
 
-    if (state->shop_visible)
-    {
-        if (event->action != INPUT_PRESSED) return APP_RESULT_CONTINUE;
-        if (direction == MINI_BOMBERS_DIRECTION_UP)
-        {
-            state->shop_selection = state->shop_selection == 0
-                ? MINI_BOMBERS_EQUIPMENT_COUNT - 1
-                : (uint8_t)(state->shop_selection - 1);
-            return APP_RESULT_REDRAW;
-        }
-        if (direction == MINI_BOMBERS_DIRECTION_DOWN)
-        {
-            state->shop_selection = (uint8_t)(
-                (state->shop_selection + 1) % MINI_BOMBERS_EQUIPMENT_COUNT);
-            return APP_RESULT_REDRAW;
-        }
-        if (event->button == INPUT_CLICK || event->button == INPUT_A)
-        {
-            mini_bombers_game_buy_upgrade(
-                &state->game,
-                (MiniBombersEquipment)state->shop_selection);
-            return APP_RESULT_REDRAW;
-        }
-        if (event->button == INPUT_B)
-        {
-            state->shop_visible = false;
-            return APP_RESULT_REDRAW;
-        }
-        return APP_RESULT_CONTINUE;
-    }
     if (event->action != INPUT_PRESSED)
     {
         return APP_RESULT_CONTINUE;
@@ -372,6 +304,7 @@ static AppResult handle_event(void *memory, const InputEvent *event, bool iso)
 {
     MiniBombersAppState *s=memory;
     const AppResult result=dispatch_event(memory,event,iso);
+    if (s->multiplayer && (s->arena.syncing || s->arena.request_sync)) return result;
     if (s->game.status==MINI_BOMBERS_WON) checkpoint_win(s);
     else s->saved_win=false;
     return result;
@@ -412,9 +345,18 @@ static AppResult update_view(void *memory, uint32_t elapsed_ms, bool iso)
         const bool menu = state->menu.page != MENU_CLOSED;
         const MiniBombersStatus previous = state->game.status;
         const uint16_t immunity=state->game.miner.invulnerable_ms;
+        const bool restoring=a->syncing || a->request_sync;
+        const unsigned chunk=a->chunk;
         arena_update(a,&state->game,state->context->network,iso,x,y,elapsed_ms);
+        if (a->syncing || a->request_sync)
+        {
+            state->menu=(MineMenu){0};
+            state->held_directions=0;
+            return !restoring || chunk/5!=a->chunk/5 ? APP_RESULT_REDRAW : APP_RESULT_CONTINUE;
+        }
         if (state->game.status==MINI_BOMBERS_WON) checkpoint_win(state);
         else state->saved_win=false;
+        if (restoring) return APP_RESULT_REDRAW;
         if (!a->playing || a->shopping) state->held_directions=0;
         if (menu && (!a->playing || a->shopping || previous != state->game.status ||
             (aiming && state->game.miner.invulnerable_ms>immunity)))
@@ -439,7 +381,7 @@ static AppResult update_view(void *memory, uint32_t elapsed_ms, bool iso)
     const unsigned frame = state->scenery_ms / 90;
     state->scenery_ms += elapsed_ms;
     changed |= frame != state->scenery_ms / 90;
-    changed |= mini_bombers_walk(&state->game, x, y, iso, elapsed_ms);
+    changed |= mini_walk_collect(&state->game,x,y,iso,elapsed_ms,&state->arena.pickups);
     return changed ? APP_RESULT_REDRAW : APP_RESULT_CONTINUE;
 }
 
@@ -1186,9 +1128,22 @@ static bool soil_at(const MiniBombersGame *g,int x,int y)
 }
 
 // Shared with the start screen so the legend matches the actual exit.
-static void draw_exit(DisplaySurface *s, int x, int y, int h, bool iso)
+static void draw_exit(DisplaySurface *s, int x, int y, int h, bool iso, bool locked)
 {
-    if (iso)
+    if (locked)
+    {
+        const DisplayColor dark=RGB565(39,26,29), iron=RGB565(152,126,104);
+        const int k=h>=8 ? 2 : 1, r=iso ? h : h-1;
+        if (iso) diamond(s,x,y,h,dark);
+        else display_fill_rectangle(s,x-r,y-r,2*r,2*r,dark);
+        for (int i=-1;i<=1;i++)
+            display_fill_rectangle(s,x+i*(r-1),y-r/2,k,r,iron);
+        display_fill_rectangle(s,x-2*k,y-3*k,4*k,3*k,iron);
+        display_fill_rectangle(s,x-k,y-2*k,2*k,2*k,dark);
+        display_fill_rectangle(s,x-3*k,y-k,6*k,4*k,RGB565(245,125,49));
+        display_fill_rectangle(s,x-k,y,2*k,2*k,dark);
+    }
+    else if (iso)
     {
         diamond(s,x,y,h,RGB565(102,248,134));
         diamond(s,x,y,h-2,DISPLAY_COLOR_BLACK);
@@ -1200,6 +1155,73 @@ static void draw_exit(DisplaySurface *s, int x, int y, int h, bool iso)
         const int inset=h>=5 ? 2 : 1;
         display_fill_rectangle(s,x-h+inset,y-h+inset,2*(h-inset),2*h-inset,RGB565(46,121,67));
         display_fill_rectangle(s,x-1,y-h+inset+1,2,2*(h-inset),RGB565(204,236,117));
+    }
+}
+
+static void rescue_marker(DisplaySurface *s,int x,int y)
+{
+    display_fill_rectangle(s,x-5,y-5,11,11,RGB565(157,27,27));
+    display_fill_rectangle(s,x-4,y-1,9,3,DISPLAY_COLOR_WHITE);
+    display_fill_rectangle(s,x-1,y-4,3,9,DISPLAY_COLOR_WHITE);
+}
+
+static void draw_cart(DisplaySurface *s,int x,int y,int r)
+{
+    for (int i=-1;i<=1;i+=2)
+        display_fill_rectangle(s,x+i*r/2-1,y,3,3,RGB565(97,105,109));
+    display_fill_rectangle(s,x-r,y-r,2*r+1,r,RGB565(135,72,41));
+    display_fill_rectangle(s,x-r-1,y-r-1,2*r+3,2,RGB565(204,150,76));
+    display_fill_rectangle(s,x-r/2,y-r+1,r,1,RGB565(244,204,107));
+}
+
+static void encounter_tile(DisplaySurface *s,const MiniBombersGame *g,int x,int y,
+    int h,int col,int row,bool iso,unsigned frame)
+{
+    if (g->tiles[row][col]==MINI_FEATURE)
+    {
+        const unsigned region=mini_region(g->level);
+        const int r=h<5 ? 3 : h*2/3;
+        if (!region)
+        {
+            draw_cart(s,x,y,r);
+        }
+        else if (region==1)
+            pool(s,x,y,h,iso,MINI_BOMBERS_PUDDLE,frame,0);
+        else if (region==2)
+        {
+            for (int j=-r;j<=r;j++)
+            {
+                const int w=1+(r-abs(j))/2;
+                display_fill_rectangle(s,x-w,y+j-r/2,w,1,RGB565(240,110,233));
+                display_fill_rectangle(s,x,y+j-r/2,w,1,RGB565(111,39,161));
+            }
+            display_fill_rectangle(s,x-1,y-r,2,r,RGB565(255,217,248));
+        }
+        else
+        {
+            const unsigned phase=mini_trap_phase(g,col,row);
+            const DisplayColor c=phase==2 ? RGB565(255,65,21) : phase ?
+                RGB565(255,180,45) : RGB565(132,111,97);
+            display_fill_rectangle(s,x-r,y-1,2*r+1,3,RGB565(35,19,18));
+            for (int i=-1;i<=1;i++)
+            {
+                const int height=phase==2 ? r+3 : phase ? 4 : 2;
+                display_fill_rectangle(s,x+i*r/2-1,y-height+1,2,height,c);
+                if (phase==2) display_fill_rectangle(s,x+i*r/2,y-height,1,height,
+                    region==4 ? RGB565(255,220,82) : DISPLAY_COLOR_WHITE);
+            }
+        }
+    }
+    if (g->warning_ms && mini_danger(g,col,row))
+    {
+        const DisplayColor c=g->warning_ms<400 ? RGB565(255,56,31) : RGB565(255,185,69);
+        const int r=h*2/3;
+        for (int i=-r;i<=r;i++)
+        {
+            const int v=iso ? (r-abs(i))/2 : r-abs(i);
+            display_fill_rectangle(s,x+i,y-v,1,2,c);
+            display_fill_rectangle(s,x+i,y+v,1,2,c);
+        }
     }
 }
 
@@ -1285,7 +1307,7 @@ static void draw_tile(
     }
     else if (tile == MINI_BOMBERS_OPEN_EXIT)
     {
-        draw_exit(surface,x+size/2,y+size/2,size/2,false);
+        draw_exit(surface,x+size/2,y+size/2,size/2,false,g->boss_hp!=0);
     }
     const unsigned ash = mini_bombers_scorch(g->tiles[row][col]);
     if (ash && tile != MINI_BOMBERS_ROCK)
@@ -1302,6 +1324,17 @@ static void draw_bomb(
     int tile_size)
 {
     if (!bomb->active) return;
+    if (bomb->tool>=TOOL_REMOTE && bomb->tool<=TOOL_MEGA)
+    {
+        const DisplayColor colors[]={0x37df,0xf982,0xc45f,0xfee0};
+        const int cx=x+tile_size/2,cy=y+tile_size/2,r=tile_size/3;
+        display_fill_rectangle(surface,cx-r,cy-r,2*r,2*r,0x18a3);
+        display_fill_rectangle(surface,cx-r+1,cy-r+1,2*r-2,2*r-2,colors[bomb->tool-TOOL_REMOTE]);
+        if (bomb->tool==TOOL_REMOTE) display_fill_rectangle(surface,cx+1,cy-r-3,1,4,0xffff);
+        else if (bomb->tool==TOOL_MINE) display_fill_rectangle(surface,cx-1,cy-1,2,2,bomb->fuse_ms ? 0 : 0xffff);
+        else display_fill_rectangle(surface,cx-r,cy,2*r,1,0x18a3);
+        return;
+    }
     if (bomb->aim)
     {
         const int k=tile_size>=20 ? 2 : 1;
@@ -1611,7 +1644,7 @@ static void pocket_help(DisplaySurface *s, bool in_mine, int page)
 {
     static const char *const guide[][5]={
         {"EXPLORE", "Move to dig.", "Gems hint exit.", "Finish the goal.", "A exits on green"},
-        {"BOMBS AND TNT", "A drops a bomb.", "Click for TNT.", "L/R to rotate.", "A plant B cancel"},
+        {"BOMBS AND TNT", "A drops a bomb.", "Click for kit.", "L/R to rotate.", "A plant B cancel"},
         {"UNDERGROUND", "TNT cuts rock.", "Use bridges.", "Dig orange gates", "for $300 + TNT."},
         {"SHOP AND MAP", "Up/down selects.", "A buy   B start", "B opens the map.", "Hold A+B to quit"},
     };
@@ -1660,10 +1693,10 @@ static void draw_help(DisplaySurface *surface, bool iso, bool in_mine, int page)
     const int spacing = large ? 27 : surface->height < 150 ? 13 : 15;
     const char *const lines[] = {
         "FINISH THE GOAL. BTN1 ON EXIT TO LEAVE",
-        "DIG ORANGE GATES FOR RELICS AND TNT",
+        "DIG ORANGE GATES FOR RELICS AND GEAR",
         "JOYSTICK: MOVE AND DIG THROUGH EARTH",
         "BTN1: TIMED BOMB - ROUND BLAST",
-        "BTN2: MAP / TNT. AIM THEN PRESS BTN1",
+        "BTN2: MAP / KIT. UP/DOWN THEN BTN1",
         "GEMS REVEAL EXIT CLUES ON THE MAP",
         "HOLD BTN1+BTN2: RETURN TO LAUNCHER",
     };
@@ -1694,194 +1727,41 @@ static void draw_help(DisplaySurface *surface, bool iso, bool in_mine, int page)
 
 static void mission_text(char *line, size_t size, const MiniBombersGame *g, bool iso, bool pocket)
 {
+    if (g->miner.down_ms || g->partner.down_ms)
+    {
+        snprintf(line,size,g->miner.down_ms ? "Down! Rescue in %us" : "Reach teammate! %us",
+            (g->miner.down_ms+g->partner.down_ms+999)/1000);
+        return;
+    }
+    if (g->miner.web_ms) { snprintf(line,size,"Caught in web!"); return; }
+    if (g->warning_ms && mini_danger(g,g->miner.player_x,g->miner.player_y))
+    {
+        snprintf(line,size,"Dodge! %s",mini_boss_name(g->level));
+        return;
+    }
     const unsigned left=mini_remaining(g);
     if (left)
     {
         switch (mini_mission(g->level)->objective)
         {
-            case GATHER_GEMS: snprintf(line,size,"Gather %u more gem%s",left,left==1 ? "" : "s"); break;
+            case GATHER_GEMS: snprintf(line,size,"Need %u more gem%s",left,left==1 ? "" : "s"); break;
             case HUNT: snprintf(line,size,"Defeat %u more foe%s",left,left==1 ? "" : "s"); break;
             case FIND_RELIC: snprintf(line,size,"Open %u cave chest%s",left,left==1 ? "" : "s"); break;
-            default: snprintf(line,size,"%s  HP %u",mini_boss_name(g->level),left); break;
+            default: snprintf(line,size,"%s HP %u",mini_boss_name(g->level),left); break;
         }
         return;
     }
     const unsigned hint=mini_exit_hint(g);
     if (mini_at_exit(g)) snprintf(line,size,"%s to leave mine",pocket ? "A" : "BTN1");
-    else if (!hint) snprintf(line,size,"Find exit - gems give clues");
+    else if (!hint) snprintf(line,size,"Gems hint at exit");
     else
     {
         const int dx=g->exit_x-g->miner.player_x, dy=g->exit_y-g->miner.player_y;
         const int x=iso ? dx-dy : dx, y=iso ? dx+dy : dy;
         const char *v=abs(y)*3<abs(x) ? "" : y<0 ? "UP" : "DOWN";
         const char *h=abs(x)*3<abs(y) ? "" : x<0 ? "LEFT" : "RIGHT";
-        snprintf(line,size,"Exit %s%s%s%s",v,*v && *h ? "-" : "",h,hint>=2 ? "  Map" : "");
+        snprintf(line,size,"Exit %s%s%s%s",v,*v && *h ? "-" : "",h,hint>=2 ? " Map" : "");
     }
-}
-
-static void pocket_shop(DisplaySurface *s, const MiniBombersAppState *state)
-{
-    const MiniBombersGame *g=&state->game;
-    const DisplayColor bg=RGB565(10,16,24), panel=RGB565(29,40,58);
-    const DisplayColor gold=RGB565(255,199,83), selected=RGB565(43,83,103);
-    char line[36];
-    display_clear(s,bg);
-    snprintf(line,sizeof(line),"Mine %u/15  $%lu",g->level,
-        (unsigned long)g->cash);
-    centered(s,4,line,DISPLAY_FONT_COMPACT,gold,bg);
-    for (int i=0; i<MINI_BOMBERS_EQUIPMENT_COUNT; ++i)
-    {
-        const int y=25+26*i;
-        const bool active=state->shop_selection==i;
-        const DisplayColor row=active ? selected : panel;
-        display_fill_rectangle(s,5,y,s->width-10,23,row);
-        if (active) display_fill_rectangle(s,5,y,4,23,gold);
-        if (i==MINI_BOMBERS_EQUIPMENT_BLAST)
-            snprintf(line,sizeof(line),"Range %u",g->blast_radius);
-        else if (i==MINI_BOMBERS_EQUIPMENT_FUSE)
-            snprintf(line,sizeof(line),"Fuse %u.%02us",g->bomb_fuse_ms/1000,(g->bomb_fuse_ms%1000)/10);
-        else snprintf(line,sizeof(line),"Bombs %u",g->bomb_capacity);
-        display_draw_text_with_font(s,14,y+1,line,DISPLAY_FONT_MEDIUM,DISPLAY_COLOR_WHITE,row);
-        const uint16_t cost=mini_bombers_game_upgrade_cost(g,(MiniBombersEquipment)i);
-        if (i==MINI_BOMBERS_EQUIPMENT_BLAST && cost && g->bomb_fuse_ms<mini_minimum_fuse(g->blast_radius+1))
-            snprintf(line,sizeof(line),"$%u +F",cost);
-        else if (cost) snprintf(line,sizeof(line),"$%u",cost);
-        else strcpy(line,i==MINI_BOMBERS_EQUIPMENT_FUSE ? "SAFE" : "MAX");
-        display_draw_text_with_font(s,228-display_text_width(line,DISPLAY_FONT_MEDIUM),y+1,
-            line,DISPLAY_FONT_MEDIUM,cost>g->cash ? RGB565(255,140,126) : gold,row);
-    }
-    const Arena *a=&state->arena;
-    const char *hint="A Buy     B Start";
-    if (state->multiplayer)
-        hint=a->done ? "Waiting for teammate" : !a->host && a->purchase!=a->receipt ?
-            "Buying..." : "A Buy     B Ready";
-    centered(s,102,hint,DISPLAY_FONT_COMPACT,DISPLAY_COLOR_WHITE,bg);
-    if (state->save_failed) strcpy(line,"Checkpoint save failed");
-    else if (state->shop_selection==MINI_BOMBERS_EQUIPMENT_BLAST &&
-        g->blast_radius<MINI_BOMBERS_MAX_RANGE && g->bomb_fuse_ms<mini_minimum_fuse(g->blast_radius+1))
-        strcpy(line,"Range also extends fuse");
-    else mission_text(line,sizeof(line),g,false,true);
-    centered(s,121,line,DISPLAY_FONT_SMALL,RGB565(163,202,223),bg);
-}
-
-static void draw_shop(
-    DisplaySurface *surface,
-    const MiniBombersAppState *state)
-{
-    const bool large = surface->height >= 300;
-    if (surface->height==135)
-    {
-        pocket_shop(surface,state);
-        return;
-    }
-    const DisplayColor background = RGB565(15, 18, 23);
-    const DisplayColor panel = RGB565(30, 35, 43);
-    const DisplayColor selected = RGB565(54, 74, 91);
-    const DisplayColor heading = RGB565(255, 202, 71);
-    const DisplayFont row_font = large
-        ? DISPLAY_FONT_SMALL : DISPLAY_FONT_TINY;
-    display_clear(surface, background);
-    display_draw_text_with_font(
-        surface, large ? 24 : 8, large ? 14 : 5,
-        mini_region_name(state->game.level),
-        large ? DISPLAY_FONT_LARGE : DISPLAY_FONT_SMALL,
-        heading, background);
-
-    char cash[48];
-    snprintf(cash, sizeof(cash), "Mine %u/15   $%lu",
-        state->game.level, (unsigned long)state->game.cash);
-    display_draw_text_with_font(
-        surface, large ? 28 : 8, large ? 51 : 25,
-        cash, row_font, DISPLAY_COLOR_WHITE, background);
-
-    if (state->save_failed) strcpy(cash,"Checkpoint save failed");
-    else mission_text(cash,sizeof(cash),&state->game,false,false);
-    display_draw_text_with_font(surface,large ? 28 : 8,large ? 69 : 40,
-        cash,large ? DISPLAY_FONT_SMALL : DISPLAY_FONT_TINY,RGB565(119,229,205),background);
-    if (large)
-    {
-        for (int i=0;i<MINI_MINES;i++)
-        {
-            const int x=27+27*i+6*(i/MINI_REGION_SIZE);
-            const int y=256;
-            const bool boss=(i+1)%MINI_REGION_SIZE==0;
-            const DisplayColor c=i+1<state->game.level ? RGB565(70,174,144) :
-                i+1==state->game.level ? heading : RGB565(70,80,97);
-            if (boss) diamond(surface,x+10,y+5,6,c);
-            else display_fill_rectangle(surface,x,y,21,10,c);
-            if (i+1==state->game.level) display_fill_rectangle(surface,x,y+14,21,2,DISPLAY_COLOR_WHITE);
-        }
-        centered(surface,277,state->multiplayer ? "Team shop - shared cash and equipment" :
-            "Every third mine has a guardian",DISPLAY_FONT_TINY,DISPLAY_COLOR_WHITE,background);
-    }
-
-    static const char *const names[MINI_BOMBERS_EQUIPMENT_COUNT] = {
-        "BLAST RANGE", "SHORTER FUSE", "BOMB CAPACITY",
-    };
-    const int first_y = large ? 92 : 55;
-    const int row_height = large ? 52 : 31;
-    for (int i = 0; i < MINI_BOMBERS_EQUIPMENT_COUNT; i++)
-    {
-        const int y = first_y + i * row_height;
-        const bool is_selected = state->shop_selection == i;
-        display_fill_rectangle(
-            surface, large ? 24 : 6, y,
-            surface->width - (large ? 48 : 12), row_height - 6,
-            is_selected ? selected : panel);
-        char value[52];
-        const uint16_t cost = mini_bombers_game_upgrade_cost(
-            &state->game, (MiniBombersEquipment)i);
-        if (i == MINI_BOMBERS_EQUIPMENT_BLAST)
-            snprintf(value, sizeof(value), "%s  %u CELLS",
-                names[i], state->game.blast_radius);
-        else if (i == MINI_BOMBERS_EQUIPMENT_FUSE)
-            snprintf(value, sizeof(value), "%s  %u.%02us",
-                names[i], state->game.bomb_fuse_ms / 1000,
-                (state->game.bomb_fuse_ms % 1000) / 10);
-        else
-            snprintf(value, sizeof(value), "%s  %u ACTIVE",
-                names[i], state->game.bomb_capacity);
-        display_draw_text_with_font(
-            surface, large ? 38 : 12, y + (large ? 7 : 4),
-            value, row_font, DISPLAY_COLOR_WHITE,
-            is_selected ? selected : panel);
-
-        char price[24];
-        if (!cost)
-            strcpy(price,i==MINI_BOMBERS_EQUIPMENT_FUSE ? "ESCAPE LIMIT" : "MAX");
-        else if (i==MINI_BOMBERS_EQUIPMENT_BLAST &&
-            state->game.bomb_fuse_ms<mini_minimum_fuse(state->game.blast_radius+1))
-            snprintf(price,sizeof(price),"$%u + LONGER FUSE",cost);
-        else
-            snprintf(price, sizeof(price), "UPGRADE $%u", cost);
-        display_draw_text_with_font(
-            surface, large ? 38 : 12, y + (large ? 27 : 16),
-            price, DISPLAY_FONT_TINY,
-            cost != 0 && state->game.cash < cost
-                ? RGB565(218, 92, 82) : heading,
-            is_selected ? selected : panel);
-    }
-
-    const char *controls = large
-        ? "UP/DOWN: SELECT   BTN1: BUY   BTN2: ENTER MINE"
-        : "BTN1 BUY  BTN2 START";
-    if (state->multiplayer)
-    {
-        const Arena *a = &state->arena;
-        if (a->done) controls = "READY - WAITING FOR TEAMMATE";
-        else if (a->purchase != a->receipt && !a->host) controls = "BUYING...";
-        else controls = a->other_done ? "ALLY READY   BTN1 BUY   BTN2 READY" :
-            "UP/DOWN SELECT   BTN1 BUY   BTN2 READY";
-    }
-    const DisplayFont controls_font = DISPLAY_FONT_TINY;
-    const uint16_t controls_width = display_text_width(
-        controls, controls_font);
-    display_draw_text_with_font(
-        surface,
-        controls_width < surface->width
-            ? (surface->width - controls_width) / 2 : 0,
-        surface->height - (large ? 26 : 12),
-        controls, controls_font, RGB565(190, 201, 207), background);
 }
 
 static DisplayColor miner_color(const MiniBombersMiner *miner)
@@ -1983,6 +1863,8 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
                     screen_x,
                     screen_y,
                     tile_size, map_x, map_y, game->level, frame);
+                encounter_tile(surface,game,screen_x+tile_size/2,screen_y+tile_size/2,
+                    tile_size/2,map_x,map_y,false,frame);
             }
             else
             {
@@ -2055,11 +1937,12 @@ static unsigned draw_top_down(const MineView *view, DisplaySurface *surface,
         const int x = (m->player_x*256+m->offset_x)*tile_size/256-camera_pixel_x;
         const int y = hud_height+(m->player_y*256+m->offset_y)*tile_size/256-camera_pixel_y;
         if (i && under_roof(view,m->player_x,m->player_y)) continue;
-        const int size=surface->height==135 ? 12 : tile_size;
+        const int size=surface->height==135 ? 16 : tile_size;
         const int margin=(size-tile_size)/2;
         draw_miner(surface,x-margin,y-margin,size,m->player_facing,m->facing_y,
             m->player_step,m->invulnerable_ms > 0);
         draw_pickaxe(surface,m,x+tile_size/2,y+tile_size/2,size);
+        if (m->down_ms) rescue_marker(surface,x+tile_size/2,y+tile_size/2);
         if (game->coop) display_fill_rectangle(surface,x+2,y-2,tile_size-4,2,miner_color(m));
     }
     for (int i=game->coop; i>=0; i--)
@@ -2752,14 +2635,15 @@ static void iso_tile(DisplaySurface *s, const MineView *view,
     }
     else if (tile == MINI_BOMBERS_OPEN_EXIT)
     {
-        draw_exit(s,x,y,h,true);
+        draw_exit(s,x,y,h,true,g->boss_hp!=0);
     }
 }
 
 // Keep the playfield, camera and TNT overlay on the same projection.
 static int tile_unit(const DisplaySurface *s, bool iso)
 {
-    if (s->height==135) return iso ? 8 : 10;
+    // Nine rows below the pocket HUD keep a full four-cell TNT shot visible.
+    if (s->height==135) return iso ? 8 : 12;
     if (s->height>=300) return iso ? 11 : 12;
     return iso ? 6 : 8;
 }
@@ -2881,6 +2765,7 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
             }
             iso_tile(s, view, x, y, h, col, row, light, frame);
             if (under_roof(view,col,row)) continue;
+            encounter_tile(s,g,x,y,h,col,row,true,frame);
             if (cave_ceiling(view,col,row))
             {
                 const unsigned key=scenery(col,row,g->level);
@@ -2955,6 +2840,7 @@ static unsigned draw_isometric(const MineView *view, DisplaySurface *s,
 static void draw_ranger(const MiniBombersMiner *g, DisplaySurface *s,
     int cx, int cy, int h)
 {
+    if (g->down_ms) { rescue_marker(s,cx,cy-h); return; }
     diamond(s, cx, cy, h/2, RGB565(20,18,26));
     const bool east = g->facing_x >= 0;
     const bool away = g->facing_y < 0;
@@ -3028,7 +2914,7 @@ static void exit_legend(DisplaySurface *s, bool iso, int y)
         draw_miner(s,cx-spacing-h,y-h,2*h,MINI_BOMBERS_DIRECTION_RIGHT,0,0,false);
     }
     draw_crystals(s,cx,y+(big ? 11 : 6),big ? 24 : 12,0);
-    draw_exit(s,cx+spacing,y,big ? 11 : 6,iso);
+    draw_exit(s,cx+spacing,y,big ? 11 : 6,iso,false);
 }
 
 static void arena_text(DisplaySurface *s, int y, const char *text, DisplayColor color)
@@ -3096,15 +2982,94 @@ static void draw_tnt_path(DisplaySurface *s, const MiniBombersGame *g, bool iso,
     }
 }
 
+// Render the original pickup icon, including the gem's colour and shape.
+// Cash is shared in co-op. Only the miner who walked over it sees this entry.
+static void pickup_icon(DisplaySurface *d,const MiniPickup *p,int level,int x,int y)
+{
+    if (p->tile==MINI_BOMBERS_TREASURE)
+        draw_crystals(d,x,y+12,24,scenery(p->x,p->y,level));
+    else if (p->tile==MINI_FEATURE) draw_cart(d,x,y+4,11);
+    else cave_detail(d,x,y+3,11,MINI_BOMBERS_RELIC,0,180,false,0);
+}
+
+static void pickup_text(char *line,size_t size,const MiniPickup *p)
+{
+    if (p->tile==MINI_BOMBERS_TREASURE) snprintf(line,size,"Gem  +$%d",MINI_GEM_CASH);
+    else if (p->tile==MINI_FEATURE) snprintf(line,size,"Mine cart  +$%d",MINI_CART_CASH);
+    else
+    {
+        const char *item=gear_names[MINI_REMOTE+p->special];
+        snprintf(line,size,"Chest  +$%d%s%s%s",MINI_CHEST_CASH,
+            p->awards&PICKUP_TNT ? "  +1 TNT" : "",
+            p->awards&PICKUP_SPECIAL ? "  +1 " : "",
+            p->awards&PICKUP_SPECIAL ? item : "");
+    }
+}
+
+static void pickup_notice(DisplaySurface *d,const MiniBombersAppState *s,int y)
+{
+    const MiniPickup *p=s->arena.pickups.recent;
+    char line[48];
+    pickup_text(line,sizeof(line),p);
+    const int w=display_text_width(line,DISPLAY_FONT_COMPACT)+56;
+    const int x=(d->width-w)/2;
+    const DisplayColor dark=RGB565(15,28,40),gold=RGB565(255,205,96);
+    display_fill_rectangle(d,x,y,w,32,dark);
+    display_fill_rectangle(d,x,y,3,32,gold);
+    pickup_icon(d,p,s->game.level,x+22,y+16);
+    display_draw_text_with_font(d,x+42,y+8,line,DISPLAY_FONT_COMPACT,gold,dark);
+}
+
+static void draw_loot(DisplaySurface *d,const MiniBombersAppState *s)
+{
+    const DisplayColor dark=RGB565(10,16,24),panel=RGB565(26,39,55);
+    const DisplayColor gold=RGB565(255,199,83),cyan=RGB565(103,229,242);
+    display_clear(d,dark);
+    centered(d,6,"Recent pickups",DISPLAY_FONT_MEDIUM,gold,dark);
+    centered(d,31,s->game.coop ? "Your finds this mine   /   Cash is shared" :
+        "This mine   /   Newest first",DISPLAY_FONT_SMALL,cyan,dark);
+    const MiniPickup *recent=s->arena.pickups.recent;
+    if (!recent[0].tile)
+        centered(d,144,"No pickups yet",DISPLAY_FONT_COMPACT,DISPLAY_COLOR_WHITE,dark);
+    for (int i=0;i<MINI_PICKUP_COUNT && recent[i].tile;i++)
+    {
+        const MiniPickup *p=recent+i;
+        const int y=50+47*i;
+        char line[48];
+        pickup_text(line,sizeof(line),p);
+        display_fill_rectangle(d,10,y,d->width-20,44,panel);
+        pickup_icon(d,p,s->game.level,32,y+22);
+        display_draw_text_with_font(d,56,y+5,line,DISPLAY_FONT_COMPACT,DISPLAY_COLOR_WHITE,panel);
+        const char *desc=p->tile==MINI_FEATURE ? "Salvaged for cash" :
+            p->tile==MINI_BOMBERS_TREASURE ? "Helps locate the exit" :
+            !p->awards ? "TNT and special explosive stock full" :
+            !(p->awards&PICKUP_SPECIAL) ? "Special explosive stock full" :
+            !(p->awards&PICKUP_TNT) ? "Extra TNT full" : gear_help[MINI_REMOTE+p->special];
+        display_draw_text_with_font(d,56,y+25,desc,DISPLAY_FONT_SMALL,cyan,panel);
+    }
+    centered(d,292,"BTN2   Back to map",DISPLAY_FONT_COMPACT,gold,dark);
+}
+
 static uint32_t render_view(const MiniBombersAppState *state,
     DisplaySurface *surface, bool iso, WaitForRows wait_rows)
 {
+    if (state->multiplayer && (state->arena.syncing || state->arena.request_sync))
+    {
+        if (wait_rows) wait_rows(surface->height);
+        display_clear(surface,RGB565(12,15,23));
+        char title[32];
+        snprintf(title,sizeof(title),"RESTORING MINE %u%%",arena_progress(&state->arena));
+        draw_center_message(surface,title,surface->height==135 ? "B  Cancel" : "BTN2 CANCEL");
+        return 0;
+    }
     if (wait_rows && ((state->menu.page && state->menu.page!=MENU_TNT) || state->start_visible || state->shop_visible ||
         (state->multiplayer && (!state->arena.playing || state->arena.shopping))))
         wait_rows(surface->height);
     if (state->menu.page && state->menu.page!=MENU_TNT)
     {
-        if (state->menu.page == MENU_HELP)
+        if (state->menu.page==MENU_KIT) draw_kit(surface,state);
+        else if (state->menu.page==MENU_LOOT) draw_loot(surface,state);
+        else if (state->menu.page == MENU_HELP)
             draw_help(surface,iso,true,state->help_page);
         else
             mine_menu_draw(&state->menu,surface,&state->game,iso,
@@ -3190,7 +3155,7 @@ static uint32_t render_view(const MiniBombersAppState *state,
         const DisplayFont font=large || pocket ? DISPLAY_FONT_SMALL : DISPLAY_FONT_TINY;
         const char *who=!game->coop ? "Mine" : game->miner.id ? "Blue" : "Red";
         if (large)
-            snprintf(status,sizeof(status),"%s %u/15  Lives %u   $%lu   Gems %u   Foes %u",who,
+            snprintf(status,sizeof(status),"%s %u/15 Lives %u $%lu Gems %u Foes %u",who,
                 game->level,game->lives,(unsigned long)game->cash,game->treasures_remaining,game->enemies_remaining);
         else
             snprintf(status,sizeof(status),"%s %u  HP %u  $%lu  Gems %u",who,game->level,game->lives,
@@ -3198,7 +3163,19 @@ static uint32_t render_view(const MiniBombersAppState *state,
         display_draw_text_with_font(surface,5,large ? 3 : 1,status,font,accent,bg);
         mission_text(status,sizeof(status),game,iso,pocket);
         display_draw_text_with_font(surface,5,large ? 20 : 14,status,font,RGB565(255,206,93),bg);
-        if (!large && display_text_width(status,font)<178)
+        if (large)
+        {
+            // Keep personal gear outside the two full-height touch targets.
+            const MiniKit *kit=&game->miner.kit;
+            const DisplayColor equipped=RGB565(109,240,185), empty=RGB565(169,177,188);
+            snprintf(status,sizeof(status),"Armor %u",kit->armor);
+            display_draw_text_with_font(surface,140,20,status,font,kit->armor ? equipped : empty,bg);
+            display_draw_text_with_font(surface,199,20,kit->boots ? "Boots On" : "Boots --",
+                font,kit->boots ? equipped : empty,bg);
+            display_draw_text_with_font(surface,262,20,kit->lantern ? "Lamp On" : "Lamp --",
+                font,kit->lantern ? equipped : empty,bg);
+        }
+        else if (display_text_width(status,font)<178)
         {
             snprintf(status,sizeof(status),"TNT %u",game->miner.tnt);
             display_draw_text_with_font(surface,191,14,status,font,DISPLAY_COLOR_WHITE,bg);
@@ -3207,12 +3184,20 @@ static uint32_t render_view(const MiniBombersAppState *state,
 
     if (large && state->menu.page!=MENU_TNT && game->status==MINI_BOMBERS_PLAYING)
     {
+        if (state->arena.pickups.remaining_ms && (!state->multiplayer || !state->arena.stalled) &&
+            !game->miner.down_ms && !game->partner.down_ms && !game->warning_ms)
+        {
+            // The top-down camera stops following the miner at the map edge.
+            const bool near_top=!iso && py*unit/256<48;
+            pickup_notice(surface,state,near_top ? surface->height-38 : hud_height+6);
+        }
         const int x=surface->width-166;
         const DisplayColor bg=RGB565(65,36,26);
         snprintf(status,sizeof(status),"TNT x%u",game->miner.tnt);
-        display_fill_rectangle(surface,x,18,76,17,bg);
-        display_draw_text_with_font(surface,x+14,20,status,DISPLAY_FONT_SMALL,
-            game->miner.tnt ? RGB565(255,209,93) : RGB565(159,151,143),bg);
+        display_fill_rectangle(surface,x,1,76,34,bg);
+        display_draw_text_with_font(surface,x+27,4,"KIT",DISPLAY_FONT_SMALL,DISPLAY_COLOR_WHITE,bg);
+        display_draw_text_with_font(surface,x+38-display_text_width(status,DISPLAY_FONT_SMALL)/2,20,
+            status,DISPLAY_FONT_SMALL,game->miner.tnt ? RGB565(255,209,93) : RGB565(159,151,143),bg);
         display_draw_text_with_font(surface,x+101,20,mini_at_exit(game) ? (mini_remaining(game) ? "LOCK" : "EXIT") : "BOMB",DISPLAY_FONT_SMALL,
             DISPLAY_COLOR_WHITE,RGB565(22,27,34));
     }

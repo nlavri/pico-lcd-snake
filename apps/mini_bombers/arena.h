@@ -1,4 +1,5 @@
 #pragma once
+#include <string.h>
 #include "platform/network.h"
 #include "platform/mine_save.h"
 #include "mini_bombers_game.h"
@@ -22,12 +23,24 @@ typedef struct {
 } ArenaPreview;
 
 typedef struct {
-    PeerSnapshot link;
+    // A guest consumes the host history immediately. Only the host needs
+    // to retain the small steering command between packet arrivals.
+    struct {
+        uint32_t received, tick;
+        uint16_t room;
+        uint8_t status, command[26];
+    } link;
     MineSave resume;
+    MiniPickupLog pickups; // Only the local miner, outside the shared game.
     union {
         ArenaInput history[ARENA_HISTORY][2];
         ArenaPreview preview;
     };
+    struct { uint32_t tick, hash; } checks[2];
+    uint32_t snapshot_hash;
+    uint16_t transfer;
+    uint8_t chunk;
+    bool syncing, request_sync;
     uint32_t applied_seq;
     ArenaInput last_steer;
     uint32_t seq, last_seq, elapsed, stale, tick, random;
@@ -41,6 +54,11 @@ typedef struct {
 
 static inline void mini_restore_shop(MiniBombersGame *g, const MineSave *save)
 {
+    _Static_assert(sizeof(MiniKit)==sizeof(save->kits[0]),"checkpoint inventory size");
+    memcpy(&g->miner.kit,save->kits[0],sizeof(MiniKit));
+    memcpy(&g->partner.kit,save->kits[1],sizeof(MiniKit));
+    mini_refill(&g->miner);
+    if (g->coop) mini_refill(&g->partner);
     g->cash=save->cash;
     g->lives=save->lives;
     g->blast_radius=save->radius;
@@ -48,6 +66,7 @@ static inline void mini_restore_shop(MiniBombersGame *g, const MineSave *save)
     g->bomb_fuse_ms=save->fuse_ms;
 }
 
+unsigned arena_progress(const Arena *a);
 uint32_t arena_pending(const Arena *a);
 void arena_preview(const Arena *a, MiniBombersGame *snapshot);
 #if APP_COOP_SELFTEST

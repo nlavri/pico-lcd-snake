@@ -25,6 +25,7 @@ for size in 0x200000 0x400000; do
     run_test "save-$size" -DPICO_FLASH_SIZE_BYTES=$size tests/mini_bombers_save_tests.c
 done
 run_test game tests/mini_bombers_game_tests.c "$game"
+run_test gear tests/mini_bombers_gear_tests.c "$game"
 run_test arena tests/mini_bombers_arena_tests.c "$game" "$arena"
 run_test ui tests/ui_tests.c ui/ui.c
 for smp in 0 1; do

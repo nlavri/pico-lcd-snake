@@ -43,12 +43,16 @@ static void check_pairing(const Application *app)
     assert(app->start(state,&context));
     max_align_t unused[2];
     assert(!app->capture_render(state,unused,sizeof(unused)));
-    const InputButton keys[] = {INPUT_LEFT,INPUT_B,INPUT_RIGHT,INPUT_B};
-    for (unsigned i=0; i<4; i++)
+    for (int i=0;i<2;i++)
     {
-        const InputEvent e = {.button=keys[i],.action=INPUT_PRESSED};
-        app->handle_event(state,&e);
-        assert(starts-stops == !(i%2));
+        const InputEvent side={.button=i ? INPUT_RIGHT : INPUT_LEFT,.action=INPUT_PRESSED};
+        assert(app->handle_event(state,&side)==APP_RESULT_CONTINUE && starts==stops);
+        for (int j=0;j<=i;j++)
+            app->handle_event(state,&(InputEvent){.button=INPUT_DOWN,.action=INPUT_PRESSED});
+        app->handle_event(state,&(InputEvent){.button=INPUT_CLICK,.action=INPUT_PRESSED});
+        assert(starts==stops+1);
+        app->handle_event(state,&(InputEvent){.button=INPUT_B,.action=INPUT_PRESSED});
+        assert(starts==stops);
     }
     app->stop(state);
     assert(starts==stops);
@@ -68,10 +72,13 @@ void display_clear(DisplaySurface *s, DisplayColor c)
 }
 
 // Host test exercises the real terrain and sprite primitives without board fonts.
+static const char *wanted_label;
+static bool found_label;
 void display_draw_text_with_font(DisplaySurface *s, uint16_t x, uint16_t y,
     const char *t, DisplayFont f, DisplayColor a, DisplayColor b)
 {
-    (void)s; (void)x; (void)y; (void)t; (void)f; (void)a; (void)b;
+    (void)s; (void)x; (void)y; (void)f; (void)a; (void)b;
+    if (wanted_label && !strcmp(t,wanted_label)) found_label=true;
 }
 uint16_t display_text_width(const char *t, DisplayFont f)
 {
@@ -245,6 +252,57 @@ static AppResult press(const Application *app, void *state, InputButton button, 
     return app->handle_event(state,&e);
 }
 
+static bool shows(const Application *app,void *state,DisplaySurface *screen,const char *label)
+{
+    wanted_label=label;
+    found_label=false;
+    app->render(state,screen);
+    wanted_label=NULL;
+    return found_label;
+}
+
+static void check_inventory(const Application *app,bool iso)
+{
+    AppContext ctx={.display_width=480,.display_height=320,.analog_stick=true};
+    DisplaySurface screen={calloc(480*320,2),480,320};
+    void *state=calloc(1,app->state_size);
+    assert(app->start(state,&ctx));
+    press(app,state,INPUT_CLICK,0,0);
+    press(app,state,INPUT_B,0,0);
+    MiniBombersGame *g=state;
+    assert(shows(app,state,&screen,"TNT x2"));
+    assert(shows(app,state,&screen,"Armor 0"));
+    assert(shows(app,state,&screen,"Boots --"));
+    press(app,state,INPUT_TOUCH,348,25);
+    assert(shows(app,state,&screen,"TNT") && shows(app,state,&screen,"x2"));
+    press(app,state,INPUT_B,0,0);
+    g->miner.kit=(MiniKit){.boots=1,.lantern=1,.armor=2,.cluster=4};
+    assert(shows(app,state,&screen,"Armor 2"));
+    assert(shows(app,state,&screen,"Boots On") && shows(app,state,&screen,"Lamp On"));
+    press(app,state,INPUT_TOUCH,348,25);
+    assert(shows(app,state,&screen,"Armor 2/2   Boots On   Lantern On"));
+    assert(shows(app,state,&screen,"x4"));
+    press(app,state,INPUT_B,0,0);
+    memset(g->enemies,0,sizeof(g->enemies));
+    g->miner.player_x=g->miner.player_y=20;
+    g->tiles[20][20]=MINI_BOMBERS_FLOOR;
+    g->tiles[20][21]=MINI_BOMBERS_TREASURE;
+    ctx.stick_x=1900;
+    ctx.stick_y=iso ? 950 : 0;
+    app->update(state,100);
+    assert(shows(app,state,&screen,"Gem  +$100"));
+    ctx.stick_x=ctx.stick_y=0;
+    app->update(state,2200);
+    assert(!shows(app,state,&screen,"Gem  +$100"));
+    press(app,state,INPUT_B,0,0);
+    press(app,state,INPUT_TOUCH,337,274);
+    assert(shows(app,state,&screen,"Recent pickups") && shows(app,state,&screen,"Gem  +$100"));
+    press(app,state,INPUT_B,0,0);
+    assert(shows(app,state,&screen,"LOOT"));
+    free(screen.pixels);
+    free(state);
+}
+
 static void check_weapons(const Application *app, bool iso, bool small)
 {
     AppContext ctx={.display_width=small ? 240 : 480,.display_height=small ? 135 : 320,
@@ -276,6 +334,7 @@ static void check_weapons(const Application *app, bool iso, bool small)
         press(app,state,INPUT_RIGHT,0,0);
         press(app,state,INPUT_RIGHT,0,0);
         press(app,state,INPUT_CLICK,0,0);
+        press(app,state,INPUT_CLICK,0,0); // Select TNT from the full-size Kit.
         ctx.stick_x=ctx.stick_y=1650;
     }
     app->update(state,60);
@@ -283,9 +342,21 @@ static void check_weapons(const Application *app, bool iso, bool small)
     DisplaySurface screen={calloc(ctx.display_width*ctx.display_height,2),ctx.display_width,ctx.display_height};
     app->render(state,&screen);
     // The first cell lies one step down-right on the flat valley floor.
-    // The top-down camera is clamped against the left edge at column 10.
-    const int first=iso ? 85*240+136 : 91*240+115;
+    // At 12 pixels per tile, column 10 now centres the top-down camera.
+    const int first=iso ? 85*240+136 : (81+12)*240+120+12;
     if (small) assert(screen.pixels[first]==__builtin_bswap16(0x6961));
+    if (small && !iso)
+    {
+        // Check the farthest preview cell at both vertical limits, then
+        // restore the southeast aim for the placement test below.
+        for (int i=0;i<3;i++) press(app,state,INPUT_LEFT,0,0);
+        app->render(state,&screen);
+        assert(screen.pixels[(81-4*12)*240+120]==__builtin_bswap16(0x6961));
+        for (int i=0;i<4;i++) press(app,state,INPUT_RIGHT,0,0);
+        app->render(state,&screen);
+        assert(screen.pixels[(81+4*12)*240+120]==__builtin_bswap16(0x6961));
+        press(app,state,INPUT_LEFT,0,0);
+    }
     press(app,state,small ? INPUT_A : INPUT_CLICK,0,0);
     assert(g->bombs[0].active && g->bombs[0].aim==(iso ? 3 : 4) && g->miner.tnt==1);
     app->render(state,&screen);
@@ -293,6 +364,22 @@ static void check_weapons(const Application *app, bool iso, bool small)
     g->bombs[0].active=false;
     press(app,state,small ? INPUT_A : INPUT_CLICK,0,0);
     assert(g->bombs[0].active && !g->bombs[0].aim && g->miner.tnt==1);
+    g->bombs[0].active=false;
+    g->miner.kit.remote=1;
+    for (int row=1;row<=2;row++)
+    {
+        if (small) press(app,state,INPUT_CLICK,0,0);
+        else press(app,state,INPUT_TOUCH,348,25);
+        app->render(state,&screen);
+        if (small)
+        {
+            for (int i=0;i<row;i++) press(app,state,INPUT_DOWN,0,0);
+            press(app,state,INPUT_A,0,0);
+        }
+        else press(app,state,INPUT_TOUCH,80,54+38*row);
+        assert(mini_has_remote(g)==(row==1));
+    }
+    assert(g->bombs[0].fuse_ms==1 && !g->miner.kit.remote);
     free(screen.pixels);
     free(state);
 }
@@ -525,11 +612,15 @@ static void check_pocket_menu(const Application *app)
         assert(press(app,state,INPUT_DOWN,0,0)==APP_RESULT_REDRAW);
         assert(!mini_bombers_stats(state,&stats));
     }
-    press(app,state,INPUT_LEFT,0,0);
+    assert(press(app,state,INPUT_LEFT,0,0)==APP_RESULT_CONTINUE);
+    press(app,state,INPUT_A,0,0);
     assert(mini_bombers_stats(state,&stats) && stats.host);
     app->render(state,&screen);
     press(app,state,INPUT_B,0,0);
-    press(app,state,INPUT_RIGHT,0,0);
+    assert(press(app,state,INPUT_RIGHT,0,0)==APP_RESULT_CONTINUE);
+    press(app,state,INPUT_DOWN,0,0);
+    press(app,state,INPUT_DOWN,0,0);
+    press(app,state,INPUT_CLICK,0,0);
     app->render(state,&screen);
     assert(mini_bombers_stats(state,&stats) && !stats.host);
     assert(starts==stops+1);
@@ -563,17 +654,13 @@ static void check_coop(bool digital_guest)
     const Application *apps[] = {&mini_bombers_application,&mini_bombers_iso_application};
     void *states[2];
     DisplaySurface screen = {calloc(480*320,sizeof(uint16_t)),480,320};
-    const InputButton join[] = {INPUT_RIGHT};
     for (int i=0;i<2;i++)
     {
         links[i] = (PeerSnapshot){.status=PEER_LINKED,.room=4381};
         states[i] = calloc(1,apps[i]->state_size);
         assert(apps[i]->start(states[i],digital_guest && i ? &pocket : &context));
-        for (size_t j=0;j<(i ? sizeof(join)/sizeof(join[0]) : 1);j++)
-        {
-            const InputEvent e = {.button=i ? join[j] : INPUT_LEFT,.action=INPUT_PRESSED};
-            apps[i]->handle_event(states[i],&e);
-        }
+        for (int j=0;j<=i;j++) press(apps[i],states[i],INPUT_DOWN,0,0);
+        press(apps[i],states[i],INPUT_A,0,0);
     }
     for (int tick=0;tick<75;tick++)
     {
@@ -958,12 +1045,35 @@ static void check_resume_team(void)
     const Application *app=&mini_bombers_iso_application;
     MiniBombersGame *g[2];
     saves[1]=(MineSave){.cash=881,.lives=3,.radius=4,.capacity=3,.fuse_ms=1250,.level=6,.region=1};
+    // Six choices with both saves present. Reach the bottom from Continue,
+    // go back, then cancel host setup without starting a radio session.
+    AppContext pocket={.network=&net,.display_width=240,.display_height=135};
+    void *state=calloc(1,app->state_size);
+    DisplaySurface screen={calloc(240*135,2),240,135};
+    assert(app->start(state,&pocket));
+    const int sessions=starts;
+    press(app,state,INPUT_UP,0,0);
+    app->render(state,&screen);
+    press(app,state,INPUT_A,0,0);
+    app->render(state,&screen);
+    assert(press(app,state,INPUT_B,0,0)==APP_RESULT_REDRAW);
+    for (int i=0;i<3;i++) press(app,state,INPUT_UP,0,0);
+    press(app,state,INPUT_A,0,0);
+    app->render(state,&screen);
+    assert(press(app,state,INPUT_B,0,0)==APP_RESULT_REDRAW);
+    press(app,state,INPUT_UP,0,0); // Back from host focuses Host, one above is New Game.
+    press(app,state,INPUT_A,0,0);
+    assert(starts==sessions && ((MiniBombersGame *)state)->level==1);
+    app->stop(state);
+    free(screen.pixels);
+    free(state);
     for (int i=0;i<2;i++)
     {
         links[i]=(PeerSnapshot){.status=PEER_LINKED,.room=3720};
         g[i]=calloc(1,app->state_size);
         assert(app->start(g[i],&ctx));
-        press(app,g[i],INPUT_TOUCH,i ? 400 : 100,300);
+        // Continue, New Game, Host Co-op, Join Co-op, Regions, Help.
+        press(app,g[i],INPUT_TOUCH,240,i ? 182 : 148);
         if (!i) press(app,g[i],INPUT_CLICK,0,0);
     }
     for (int tick=0;tick<20;tick++)
@@ -1005,6 +1115,8 @@ int main(void)
         check_weapons(&mini_bombers_application,false,small);
         check_weapons(&mini_bombers_iso_application,true,small);
     }
+    check_inventory(&mini_bombers_application,false);
+    check_inventory(&mini_bombers_iso_application,true);
     check_explosion_led(&mini_bombers_application);
     check_explosion_led(&mini_bombers_iso_application);
     const int sizes[][2] = {{480,320},{240,135},{240,160},{240,240}};
@@ -1045,6 +1157,7 @@ int main(void)
     game->lives=1;
     game->boss_hp=0;
     game->cash=1234;
+    game->miner.kit=(MiniKit){.boots=1,.remote=2,.extra_tnt=3};
     game->blast_radius=3;
     game->bomb_capacity=2;
     game->bomb_fuse_ms=1000;
@@ -1062,6 +1175,7 @@ int main(void)
     press(solo,state,INPUT_TOUCH,80,80);
     assert(game->level==4 && game->cash==1234 && game->lives==2 &&
         game->bomb_fuse_ms==1000 && game->blast_radius==3 && game->bomb_capacity==2);
+    assert(game->miner.kit.boots && game->miner.kit.remote==2 && game->miner.tnt==5);
     // New Game and region selection leave the checkpoint alone until a win.
     assert(solo->start(state,&ctx));
     press(solo,state,INPUT_DOWN,0,0);

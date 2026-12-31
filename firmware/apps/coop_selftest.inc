@@ -159,7 +159,12 @@ static void test_command(int command, uint32_t now, const Application *app,
         const int pitch=manager.context.display_height>=200 ? 28 : 20;
         test_key(INPUT_TOUCH,100,22+(top ? 1 : 2)*pitch+pitch/2);
         if (app_manager_active_application(&manager) == (top ? &mini_bombers_application : &mini_bombers_iso_application))
-            test_key((command=='H' || command=='h') ? INPUT_LEFT : INPUT_RIGHT,0,0);
+        {
+            // Lab builds skip saves, so the first three rows are New, Host, Join.
+            test_key(INPUT_DOWN,0,0);
+            if (command=='J' || command=='j') test_key(INPUT_DOWN,0,0);
+            test_key(INPUT_A,0,0);
+        }
         return;
     }
     if (!stats || !test_game(app)) return;
