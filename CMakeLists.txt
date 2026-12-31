@@ -25,7 +25,6 @@ set(APP_DISPLAY_SPI_BAUDRATE 10000000 CACHE STRING
 option(APP_ENABLE_PLATFORMER "Include the platformer demo app" ON)
 option(APP_ENABLE_SSH "Include the SSH app and service" ON)
 option(APP_ENABLE_MINI_BOMBERS "Include the Mini Bombers game" ON)
-option(APP_COOP_QUICK_PIN "Use one-tap, single-digit Mini Bombers pairing" OFF)
 option(APP_COOP_SELFTEST "Enable two-board USB test commands on the lab bench" OFF)
 set_property(CACHE APP_HARDWARE PROPERTY STRINGS
     waveshare_pico_lcd_1_14
@@ -39,10 +38,10 @@ project(pico-lcd C CXX ASM)
 pico_sdk_init()
 
 if(APP_COOP_SELFTEST)
-    if(NOT APP_COOP_QUICK_PIN OR NOT APP_ENABLE_MINI_BOMBERS OR NOT
+    if(NOT APP_ENABLE_MINI_BOMBERS OR NOT
        ((PICO_BOARD STREQUAL "pico2_w" AND APP_HARDWARE STREQUAL "geeekpi_ep0172") OR
         (PICO_BOARD STREQUAL "pico_w" AND APP_HARDWARE STREQUAL "waveshare_pico_lcd_1_14")))
-        message(FATAL_ERROR "Co-op self-test requires quick PIN and a supported Wi-Fi test board")
+        message(FATAL_ERROR "Co-op self-test requires a supported Wi-Fi test board")
     endif()
     add_compile_definitions(APP_COOP_SELFTEST=1)
 endif()

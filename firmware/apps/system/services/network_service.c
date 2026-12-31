@@ -1005,7 +1005,6 @@ static const NetworkServiceApi service_api = {
     .request_connect = request_connect,
     .request_forget = request_forget,
 #if APP_NETWORK_PICO_W
-    .peer_discover = peer_discover,
     .peer_start = peer_start,
     .peer_stop = peer_stop,
     .peer_exchange = peer_exchange,

@@ -20,7 +20,8 @@ typedef struct StoredPreferences
     uint32_t version;
     uint8_t accent_index;
     uint8_t brightness_percent;
-    uint8_t reserved[2];
+    uint8_t mine_region; // Formerly reserved and zeroed in v2.
+    uint8_t reserved;
     uint32_t checksum;
 } StoredPreferences;
 
@@ -114,7 +115,7 @@ bool platform_preferences_load(PlatformPreferences *preferences)
     return false;
 }
 
-bool platform_preferences_save(const PlatformPreferences *preferences)
+static bool save_record(const PlatformPreferences *preferences, uint8_t region)
 {
     if (preferences == NULL || !storage_does_not_overlap_firmware())
     {
@@ -126,6 +127,7 @@ bool platform_preferences_save(const PlatformPreferences *preferences)
         .version = PREFERENCES_VERSION,
         .accent_index = preferences->accent_index,
         .brightness_percent = preferences->brightness_percent,
+        .mine_region = region,
     };
     record.checksum = record_checksum(&record);
 
@@ -133,4 +135,17 @@ bool platform_preferences_save(const PlatformPreferences *preferences)
     memset(&write, 0xff, sizeof(write));
     memcpy(write.page, &record, sizeof(record));
     return flash_safe_execute(write_page, &write, 1000) == PICO_OK;
+}
+
+uint8_t platform_mine_region(void)
+{
+    if (!storage_does_not_overlap_firmware()) return 0;
+    const StoredPreferences *r=(const StoredPreferences *)(XIP_BASE+PREFERENCES_FLASH_OFFSET);
+    return r->magic==PREFERENCES_MAGIC && r->version==PREFERENCES_VERSION &&
+        r->checksum==record_checksum(r) ? r->mine_region : 0;
+}
+
+bool platform_preferences_save(const PlatformPreferences *preferences)
+{
+    return save_record(preferences,platform_mine_region());
 }

@@ -46,17 +46,11 @@ typedef struct NetworkSnapshot
 } NetworkSnapshot;
 
 enum { PEER_BYTES = 112 };
-#if APP_COOP_QUICK_PIN
-enum { PEER_PIN_DIGITS = 1, PEER_PIN_COUNT = 10 };
-#else
-enum { PEER_PIN_DIGITS = 4, PEER_PIN_COUNT = 10000 };
-#endif
 typedef enum { PEER_OFF, PEER_STARTING, PEER_SEARCHING, PEER_JOINING,
     PEER_WAITING, PEER_LINKED, PEER_FAILED, PEER_CLOSING } PeerStatus;
 typedef struct {
     PeerStatus status;
     uint16_t room;
-    uint16_t pin;
     uint32_t received;
     uint8_t bytes[PEER_BYTES];
 } PeerSnapshot;
@@ -81,10 +75,8 @@ typedef struct NetworkServiceApi
         const char *password,
         NetworkAuth auth);
     bool (*request_forget)(void);
-    // Optional guest discovery while editing the PIN. Finish with peer_start
-    // or cancel with peer_stop. No association until the PIN is submitted.
-    bool (*peer_discover)(void);
-    bool (*peer_start)(bool host, uint16_t pin);
+    // Join discovers a compatible nearby game and connects automatically.
+    bool (*peer_start)(bool host);
     void (*peer_stop)(void);
     void (*peer_diagnostics)(PeerDiagnostics *out);
     // Either buffer may be NULL for a read-only or write-only mailbox access.

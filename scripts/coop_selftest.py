@@ -47,10 +47,9 @@ class Pair:
                 while b"\n" in self.buffers[side]:
                     line, self.buffers[side] = self.buffers[side].split(b"\n", 1)
                     line = line.decode(errors="replace").strip()
-                    if not line.startswith(("SELFTEST ", "CHECK ", "MB ", "PAIR ")):
+                    if not line.startswith(("SELFTEST ", "CHECK ", "MB ")):
                         continue
-                    if not line.startswith("PAIR "):
-                        print(side, line, file=self.log, flush=True)
+                    print(side, line, file=self.log, flush=True)
                     result[side].append(line)
         return result
 
@@ -113,11 +112,6 @@ class Pair:
             self.send("h" if top_down else "H", 0)
             self.read(1.1)
             self.send("j" if top_down else "J", 1)
-            self.read(0.5)
-            self.send("P", 0)
-            pin = next((s[5:] for s in self.read(0.6)[0] if s.startswith("PAIR ")), "")
-            require(re.fullmatch("[0-9]", pin), "Host did not open a quick PIN room")
-            self.send(chr(ord("A") + int(pin)), 1)
             room = self.wait_phase("shop", 22)
             require(all(r["mode"] == 3 for r in room), "Mode 3 readback failed")
             print("Paired in", room[1]["firstPacketMs"], "ms", flush=True)

@@ -146,7 +146,7 @@ static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
 {
     int known = 0;
     const int k = c.k;
-    Point gates[2];
+    Point gates[MINI_MAX_CAVES];
     int gate_count=0;
     for (int y=0; y<MINI_BOMBERS_ROWS; ++y)
         for (int x=0; x<MINI_BOMBERS_COLUMNS; ++x)
@@ -155,7 +155,7 @@ static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
             const bool seen = mini_bombers_game_is_revealed(g,x,y);
             known += seen;
             const DisplayColor fog = (x%16 == 0 || y%16 == 0) ? RGB(40,54,70) : RGB(26,37,52);
-            if (seen && gate_count<2 && mini_bombers_cave_door(g,x,y,g->tiles[y][x]))
+            if (seen && gate_count<MINI_MAX_CAVES && mini_bombers_cave_door(g,x,y,g->tiles[y][x]))
                 gates[gate_count++]=p;
             const DisplayColor color = seen ? terrain(mini_bombers_visible_tile(g,x,y)) : fog;
             if (c.iso)
@@ -180,12 +180,29 @@ static int draw_chart(DisplaySurface *s, const MiniBombersGame *g, Chart c)
                 mark(s,project(c,x,y),tile == MINI_BOMBERS_OPEN_EXIT ? 2*k : k,
                     tile == MINI_BOMBERS_OPEN_EXIT ? EXIT : GEM);
         }
+    // A survey narrows the search without exposing unexplored terrain.
+    const unsigned hint=mini_exit_hint(g);
+    if (hint>=4) mark(s,project(c,g->exit_x,g->exit_y),2*k,EXIT);
+    else if (hint>=2)
+    {
+        const int span=hint==2 ? 16 : 8;
+        const int left=g->exit_x/span*span, top=g->exit_y/span*span;
+        for (int i=0;i<span;i+=2)
+            for (int j=0;j<2;j++)
+            {
+                const Point a=project(c,left+i,top+j*(span-1));
+                const Point b=project(c,left+j*(span-1),top+i);
+                display_fill_rectangle(s,a.x,a.y,k,k,EXIT);
+                display_fill_rectangle(s,b.x,b.y,k,k,EXIT);
+            }
+    }
     // Draw discovered entrances above terrain and loot, below moving actors.
     for (int i=0; i<gate_count; i++) cave_marker(s,gates[i],k);
     for (int i=0; i<MINI_BOMBERS_MAX_ENEMIES; i++)
     {
         const MiniBombersEnemy *e = &g->enemies[i];
-        if (e->alive && mini_bombers_game_is_revealed(g,e->x,e->y))
+        if (!i && g->boss_hp) mark(s,project(c,e->x,e->y),3*k,FOE);
+        else if (e->alive && mini_bombers_game_is_revealed(g,e->x,e->y))
             mark(s,project(c,e->x,e->y),k,FOE);
     }
     const Point me = project(c,g->miner.player_x,g->miner.player_y);
@@ -234,7 +251,9 @@ void mine_menu_draw(const MineMenu *m, DisplaySurface *s, const MiniBombersGame 
     {
         display_fill_rectangle(s,4*k,top,166*k,bottom-top,RGB(6,10,17));
         const int percent = draw_chart(s,g,(Chart){87*k,cy,k,iso});
-        snprintf(buf,sizeof(buf),"%d%% EXPLORED",percent);
+        if (g->boss_hp) snprintf(buf,sizeof(buf),"BOSS HP %u",g->boss_hp);
+        else if (mini_exit_hint(g)>=2) snprintf(buf,sizeof(buf),mini_exit_hint(g)==4 ? "EXIT MARKED" : "EXIT ZONE");
+        else snprintf(buf,sizeof(buf),"%d%% EXPLORED",percent);
         label(s,113*k,7*k,buf,font,WHITE,PANEL);
         display_fill_rectangle(s,key,top,s->width-key-4*k,bottom-top,PANEL);
         // The narrow screen puts coordinates in the header to keep a full

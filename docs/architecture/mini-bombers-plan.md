@@ -19,13 +19,13 @@ Implemented in the first playable adaptation:
 
 - a scrolling 96 x 64 destructible mine with 12-pixel EP-0172 tiles;
 - compact bit-packed fog of war that opens around the player;
-- three rivers crossed by a continuous winding track. The miner's footprint
+- zero to four rivers with two crossings each. The miner's footprint
   and guest preview both stop at deep water. Puddles and bridges are walkable.
   The map marks crossings only after discovery. Reedy mud slows movement by
   40% in both the authoritative simulation and the guest preview.
   Where a river meets the perimeter, the game and map draw water over the
   solid boundary. The simulation still blocks every creature at that edge.
-- two sealed 5×3 chambers per mine. Digging or blasting the orange timber
+- one to three sealed 5×3 chambers per mine. Digging or blasting the orange timber
   gate beside a waterfall removes its split boards. Each chest grants $300
   and one TNT charge to its finder. Both views use the waterfall pools and
   local miner position to draw solid rock over unoccupied rooms, including
@@ -54,8 +54,36 @@ Implemented in the first playable adaptation:
 - an active-flame list instead of a full timer grid, keeping game state below
   8 KiB.
 
-Victory requires uncovering and entering the exit. Killing every monster or
-collecting every treasure is deliberately not required.
+The [campaign](../../README.md#campaign) has five regions of three mines.
+The mission table in `campaign.inc` specifies terrain, river orientation,
+cave count, shared objective and quota. A local generator consumes one
+simulation RNG draw and uses fog bits for the connectivity pass. Solo uses
+the Pico SDK's `get_rand_32()` to draw fresh seeds after a reboot.
+Co-op derives its seed from the shared room and round. The generator places
+both miners together and reserves an exit at least 52 cardinal steps away.
+Only the initial mine has no prerequisite. Either miner can confirm departure.
+
+The miner runs at six cells per second on dry ground and 3.6 in mud.
+Enemy steps shorten from 440 to 300 ms over 15 mines. Guardians occupy the
+first enemy slot and have two to four health points plus one in co-op.
+After a hit, a 700 ms stun prevents chained blasts and overlapping sprite
+cells from counting twice. Enemy count grows by one per region and one in
+co-op, capped at ten. The shop leaves at least 250 ms of reaction time
+before a straight escape on dry ground from the centre of a tile.
+
+Both projections share one solo and one team checkpoint. The host restores
+the loadout before publishing the first shop. After the winning turn, the host
+waits for the guest's turn acknowledgement before sending the next round.
+Each board saves locally when it processes the win. An acknowledgement
+confirms simulation. Each board reports any flash error locally.
+
+Each record holds both profiles, a format tag, generation and checksum.
+Writes alternate between two sectors at 0x1fc000 on 2 MiB boards or
+0x3be000 on 4 MiB boards, below preferences, credentials and Doom saves.
+The previous sector survives an interrupted write. The firmware overlap
+guard disables saves if the application grows into this area. The legacy
+settings byte still unlocks region selection. Lab builds skip profile reads
+and writes so automated games cannot replace personal progress.
 
 ## Milestone 2: Mine Bombers equipment loop
 
@@ -68,7 +96,7 @@ collecting every treasure is deliberately not required.
 - Give additional items distinct blast shapes, costs, and tactical uses.
 - Add several generated levels with increasing monster density and terrain
   variation while retaining cash and inventory between levels. (Implemented
-  as an open-ended campaign with a shop between mines.)
+  as a 15-mine campaign with a shop between mines.)
 - Replace placeholder art with a purpose-built 8-bit visual set, or add the
   optional private asset conversion pipeline.
 
@@ -77,16 +105,13 @@ collecting every treasure is deliberately not required.
 - Separate deterministic simulation ticks from rendering and physical input.
 - Define compact input, snapshot, round-start, and checksum packets.
 - Keep Wi-Fi active while Mini Bombers owns the shared transient app state.
-- The first playable test uses a temporary WPA2 access point and a random
-  PIN. The Pico 2 W EP-0172 and Pico W Waveshare 1.14 debug presets use
-  one digit for bench testing. Other normal presets use four digits. Host and guest use 192.168.4.1 and 192.168.4.2 on UDP
-  port 41772. The network task owns the radio and copies the latest packets
-  between the socket and the app. No game credentials are saved.
-- The guest begins scanning when PIN entry opens. Digital boards use
-  up/down and A to confirm. The touchscreen also supports a single tap in
-  quick mode or confirmation of all four digits in normal mode. Zero is valid in either mode. If discovery missed the
-  host, scan again after submission. Join by SSID using the SDK's asynchronous
-  helper. Back cancels the scan and restores normal Wi-Fi.
+- Left opens host options when progress exists. Hosting starts a temporary
+  WPA2 access point. Right scans for a compatible
+  room and connects immediately, retrying discovery once if needed.
+  The room identifier seeds the mine and filters other sessions. Its public
+  passphrase offers no player authentication. Back cancels the link.
+  Host and guest use 192.168.4.1 and 192.168.4.2 on UDP port 41772.
+  The network task owns the radio. No game credentials are saved.
 - The normal send interval is 30 ms. Guest starts, stops and sharp changes
   of stick direction or speed can shorten one interval to 15 ms on each
   leg, first for the input and then for the host's confirmed turn. Newer
@@ -141,8 +166,9 @@ canonical controls so both single-player and multiplayer behave consistently.
 The host-side route test floods from spawn using the miner's collision rules.
 It checks access to all walkable and diggable cells, the exit and each bridge
 without adding a route buffer to the firmware. Both boards need the same
-simulation rules. Peer version 9 excludes builds that leave mushroom beds
-intact after explosions. Removing a colony changes beetle movement.
+simulation rules. Peer version 10 and the `MB10-` SSID prefix exclude older
+firmware. Run `scripts/test_mini_bombers.sh` from the repository root.
+Set `SANITIZE=1` to check memory access and undefined behavior.
 
 The low five bits of each map byte hold terrain. The upper three hold
 scorch strength on burned ground, roads, cleared marsh and charred logs.
@@ -159,7 +185,7 @@ Pico 2 W before it is merged.
 Run one capture per board, using its current serial port and a distinct log file.
 For example, use `python3 scripts/capture_pico_serial.py --mini-bombers --port /dev/cu.usbmodem1201 --log build/host.log`.
 The capture requests one report per second with the character `t`. USB output
-also includes normal firmware logs. The MB report excludes passwords and PINs.
+also includes normal firmware logs. The MB report excludes passwords.
 
 Each MB line gives the role and phase, sample duration in ms, submitted frames,
 maximum UI loop duration in ms, simulation tick, total received packets, maximum
@@ -187,10 +213,9 @@ selection lasts until reboot. Active rooms reject changes. In the `t` report,
 the guest. Guest `scanRssi` is signal strength in dBm at discovery only.
 Zero means unavailable. Compare runs with the same board roles, positions
 and game settings. Record gaps, send timeouts and stalls independently of FPS.
-Guest `joinMs` and `firstPacketMs` measure the time from PIN submission to
+Guest `joinMs` and `firstPacketMs` measure the time from choosing Join to
 opening the UDP socket and to the first valid datagram respectively.
-The host measures from room creation, which includes the other player's
-typing time. Zero indicates the milestone has not been reached yet.
+The host measures from room creation, which includes the wait for the guest. Zero indicates the milestone has not been reached yet.
 
 The network task reads the CYW43 interference mode when the socket opens
 and requests mode 3 on both boards. The USB report gives the original
@@ -226,7 +251,7 @@ display throughput without network traffic or simulation work. Check that
 
 Use `apps-coop-selftest` for Pico 2 W with EP-0172 and
 `apps-picow-coop-selftest` for Pico W with Waveshare 1.14. Both presets
-add USB commands for PIN transfer, simulated stick input and temporary
+add USB commands for automatic joining, simulated stick input and temporary
 packet suppression. The Waveshare test drives digital presses and releases
 through the game input handler. Normal firmware omits the test commands.
 
@@ -253,7 +278,7 @@ transferred to the SPI FIFO. This detects buffer races. Inspect the panel
 separately for electrical corruption, fringing or tearing.
 
 The script uses the built-in Python serial helpers. It opens a new room,
-enters the digit through the keypad and waits for both shops to open
+chooses Join and waits for both shops to open
 automatically. The guest buys a shared upgrade and finishes shopping first.
 The test checks that the mine waits for the host, then plants two bombs
 and checks the explosion and shared life count. It opens each miner's map
@@ -271,7 +296,7 @@ resume with matching state and stop moving. This tests the game's loss
 recovery while the Wi-Fi association stays up. It cannot simulate the
 radio effects of moving a board or covering its antenna.
 
-The default log is `build/coop-selftest.log`. Pairing digits are omitted.
+The default log is `build/coop-selftest.log`.
 The script returns both games to their launchers. With `--swap` it repeats
 the test with roles reversed. Reflash the normal
 `apps-pico2w-ep0172-debug` build after testing.

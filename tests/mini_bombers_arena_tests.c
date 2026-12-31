@@ -219,8 +219,7 @@ int main(void)
 {
     for (int i=0; i<2; i++)
     {
-        arena_init(&a[i],!i,42);
-        a[i].editing = false;
+        arena_init(&a[i],!i);
         wire[i].status = PEER_LINKED;
         wire[i].room = 4381;
     }
@@ -300,10 +299,10 @@ int main(void)
     compare();
     assert(g[1].miner.invulnerable_ms && g[1].partner.invulnerable_ms);
     for (int i=0;i<30;i++) step(0);
-    for (int i=0;i<2;i++) g[i].tiles[1][4] = MINI_BOMBERS_DIRT;
+    for (int i=0;i<2;i++) g[i].tiles[g[i].spawn_y][g[i].spawn_x+3] = MINI_BOMBERS_DIRT;
     for (int i=0;i<20;i++) step(1900);
     compare();
-    assert(g[0].tiles[1][4]==MINI_BOMBERS_FLOOR && g[0].cash>150);
+    assert(g[0].tiles[g[0].spawn_y][g[0].spawn_x+3]==MINI_BOMBERS_FLOOR && g[0].cash>150);
     wire[0].status = wire[1].status = PEER_WAITING;
     step(0);
     assert(a[0].playing && a[1].playing && a[0].stalled && a[1].stalled);
@@ -352,4 +351,43 @@ int main(void)
     compare();
     assert(a[1].shopping && g[1].cash==balance && g[1].blast_radius==3);
     assert(g[1].level==2 && a[1].round==2);
+    // Simulate each shop transition and a guest-confirmed departure.
+    for (int level=2;level<=MINI_MINES;level++)
+    {
+        for (int i=0;i<2;i++) arena_action(&a[i],&g[i]);
+        for (int i=0;i<12;i++) step(0);
+        compare();
+        assert(!a[0].shopping && g[0].level==level);
+        for (int i=0;i<2;i++)
+        {
+            MiniBombersGame *m=&g[i];
+            m->gems=m->kills=m->relics=30;
+            m->boss_hp=0;
+            m->tiles[m->exit_y][m->exit_x]=MINI_BOMBERS_OPEN_EXIT;
+            MiniBombersMiner *guest=i ? &m->miner : &m->partner;
+            guest->player_x=m->exit_x;
+            guest->player_y=m->exit_y;
+            guest->invulnerable_ms=1000;
+        }
+        arena_action(&a[1],&g[1]);
+        for (int i=0;i<4;i++) step(0);
+        compare();
+        assert(g[0].status==MINI_BOMBERS_WON);
+        arena_action(&a[0],&g[0]);
+        for (int i=0;i<8;i++) step(0);
+        compare();
+    }
+    assert(g[1].level==1 && g[1].lives==6 && g[1].cash==500);
+    memset(a,0,sizeof(a));
+    memset(wire,0,sizeof(wire));
+    for (int i=0;i<2;i++)
+    {
+        arena_init(&a[i],!i);
+        wire[i].status=PEER_LINKED;
+        wire[i].room=9903;
+    }
+    a[0].start_level=10;
+    for (int i=0;i<10;i++) step(0);
+    compare();
+    assert(g[1].level==10 && g[1].coop && g[1].cash==1250);
 }

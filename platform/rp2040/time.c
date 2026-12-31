@@ -1,7 +1,6 @@
 #include "platform/time.h"
 
-#include <stdlib.h>
-
+#include "pico/rand.h"
 #include "pico/time.h"
 
 void platform_sleep_ms(uint32_t milliseconds)
@@ -21,5 +20,5 @@ uint32_t platform_time_us(void)
 
 uint32_t platform_random_u32(void)
 {
-    return (uint32_t)rand();
+    return get_rand_32();
 }

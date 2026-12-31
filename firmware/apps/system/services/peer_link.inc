@@ -5,7 +5,7 @@
 
 // Both boards must agree on mine generation, collision rules and TNT actions.
 // Bump this when the simulation or packet layout becomes incompatible.
-enum { PEER_GAME_VERSION = 9 };
+enum { PEER_GAME_VERSION = 10 };
 
 // Keep a channel fixed for a room's lifetime. USB diagnostics may select
 // the next host channel while idle, including the SDK default for comparison.
@@ -16,14 +16,13 @@ static struct {
     PeerSnapshot snapshot;
     PeerDiagnostics stats;
     uint8_t tx[PEER_BYTES];
-    bool host, cancel, submitted, urgent;
+    bool host, cancel, urgent;
     int radio_command;
 #if APP_COOP_SELFTEST
     uint32_t blackout_start;
     bool blackout;
 #endif
-    uint32_t submitted_at;
-    uint16_t pin;
+    uint32_t requested_at;
 } peer;
 
 #if APP_COOP_SELFTEST
@@ -71,21 +70,10 @@ unsigned network_service_cycle_peer_channel(void)
     return channel;
 }
 
-static bool peer_begin(bool host, uint16_t pin, bool submitted)
+static bool peer_start(bool host)
 {
-    if (host) pin = get_rand_32()%PEER_PIN_COUNT;
-    else if (pin >= PEER_PIN_COUNT) return false;
     const uint32_t now = xTaskGetTickCount();
     taskENTER_CRITICAL();
-    if (!host && submitted && !peer.host && !peer.cancel && !peer.submitted &&
-        (peer.snapshot.status == PEER_STARTING || peer.snapshot.status == PEER_SEARCHING))
-    {
-        peer.pin = pin;
-        peer.submitted = true;
-        peer.submitted_at = now;
-        taskEXIT_CRITICAL();
-        return true;
-    }
     const bool ok = command_queue && peer.snapshot.status == PEER_OFF &&
         current_snapshot.status != NETWORK_STATUS_UNAVAILABLE &&
         current_snapshot.status != NETWORK_STATUS_SCANNING;
@@ -94,19 +82,13 @@ static bool peer_begin(bool host, uint16_t pin, bool submitted)
         memset(&peer,0,sizeof(peer));
         peer.stats.radio_mode = peer.stats.initial_mode = peer.stats.roaming = -1;
         peer.host = host;
-        peer.submitted = submitted;
-        peer.submitted_at = now;
+        peer.requested_at = now;
         if (host) peer.stats.channel = peer_channels[peer_channel_index];
-        peer.pin = pin;
-        peer.snapshot.pin = pin;
         peer.snapshot.status = PEER_STARTING;
     }
     taskEXIT_CRITICAL();
     return ok;
 }
-
-static bool peer_discover(void) { return peer_begin(false,0,false); }
-static bool peer_start(bool host, uint16_t pin) { return peer_begin(host,pin,true); }
 
 // Keep diagnostics outside the game state and read only on USB request.
 static void peer_diagnostics(PeerDiagnostics *out)
@@ -148,9 +130,9 @@ static void peer_status(PeerStatus status)
 static int find_game(void *ctx, const cyw43_ev_scan_result_t *r)
 {
     (void)ctx;
-    if (!r || r->ssid_len != 7 || memcmp(r->ssid,"MB-",3)) return 0;
+    if (!r || r->ssid_len != 9 || memcmp(r->ssid,"MB10-",5)) return 0;
     unsigned room = 0;
-    for (int i = 3; i < 7; i++)
+    for (int i = 5; i < 9; i++)
     {
         if (r->ssid[i] < '0' || r->ssid[i] > '9') return 0;
         room = room*10 + r->ssid[i]-'0';
@@ -172,11 +154,10 @@ static bool peer_poll(void)
     static uint32_t started, last_tx, last_rx, last_poll;
     static uint32_t last_sample, last_signal;
     static PeerRadio radio;
-    static bool radio_changed, restore, scanned_after_submit;
+    static bool radio_changed, restore, retried_scan;
     taskENTER_CRITICAL();
     PeerStatus status = peer.snapshot.status;
     const bool cancel = peer.cancel, host = peer.host;
-    const bool submitted = peer.submitted;
     const int command = peer.radio_command;
     peer.radio_command = 0;
     uint16_t room = peer.snapshot.room;
@@ -215,6 +196,8 @@ static bool peer_poll(void)
     const bool blackout = peer.blackout;
     taskEXIT_CRITICAL();
 #endif
+    // Keep WPA2 on the temporary AP. Its room-derived passphrase is
+    // public to compatible clients and provides no access control.
     char ssid[16], password[24];
     if (status == PEER_STARTING)
     {
@@ -230,7 +213,7 @@ static bool peer_poll(void)
         started = now;
         if (!host)
         {
-            scanned_after_submit = submitted;
+            retried_scan = false;
             cyw43_wifi_scan_options_t options = {0};
             peer_status(PEER_SEARCHING);
             if (cyw43_wifi_scan(&cyw43_state,&options,NULL,find_game))
@@ -244,14 +227,14 @@ static bool peer_poll(void)
     }
     if (status == PEER_SEARCHING)
     {
-        if (!submitted || cyw43_wifi_scan_active(&cyw43_state)) return true;
-        // A host may have opened its room after the keypad scan started.
+        if (cyw43_wifi_scan_active(&cyw43_state)) return true;
+        // A host may have opened its room after the first scan started.
         taskENTER_CRITICAL();
         room = peer.snapshot.room;
         taskEXIT_CRITICAL();
-        if (!room && !scanned_after_submit)
+        if (!room && !retried_scan)
         {
-            scanned_after_submit = true;
+            retried_scan = true;
             cyw43_wifi_scan_options_t options = {0};
             if (cyw43_wifi_scan(&cyw43_state,&options,NULL,find_game))
                 peer_status(PEER_FAILED);
@@ -261,8 +244,8 @@ static bool peer_poll(void)
     if (status == PEER_STARTING || status == PEER_SEARCHING)
     {
         if (!room) { peer_status(PEER_FAILED); return true; }
-        snprintf(ssid,sizeof(ssid),"MB-%04u",room);
-        snprintf(password,sizeof(password),"Mine-%04u-%04u",room,peer.pin);
+        snprintf(ssid,sizeof(ssid),"MB10-%04u",room);
+        snprintf(password,sizeof(password),"MiniBombers-%04u",room);
         if (host)
         {
             cyw43_wifi_ap_set_channel(&cyw43_state,peer.stats.channel);
@@ -310,7 +293,7 @@ static bool peer_poll(void)
         report_radio(&radio);
         last_poll = last_rx = last_tx = last_sample = last_signal = xTaskGetTickCount();
         taskENTER_CRITICAL();
-        peer.stats.join_ms = (last_poll-peer.submitted_at)*portTICK_PERIOD_MS;
+        peer.stats.join_ms = (last_poll-peer.requested_at)*portTICK_PERIOD_MS;
         taskEXIT_CRITICAL();
         peer_status(PEER_WAITING);
         return true;
@@ -360,7 +343,7 @@ static bool peer_poll(void)
         taskENTER_CRITICAL();
         memcpy(peer.snapshot.bytes,packet+4,PEER_BYTES);
         if (!peer.snapshot.received)
-            peer.stats.first_packet_ms = (now-peer.submitted_at)*portTICK_PERIOD_MS;
+            peer.stats.first_packet_ms = (now-peer.requested_at)*portTICK_PERIOD_MS;
         peer.snapshot.received++;
         peer.snapshot.status = PEER_LINKED;
         taskEXIT_CRITICAL();
@@ -377,8 +360,8 @@ static bool peer_poll(void)
             taskENTER_CRITICAL();
             peer.stats.rejoin_attempts++;
             taskEXIT_CRITICAL();
-            snprintf(ssid,sizeof(ssid),"MB-%04u",room);
-            snprintf(password,sizeof(password),"Mine-%04u-%04u",room,peer.pin);
+            snprintf(ssid,sizeof(ssid),"MB10-%04u",room);
+            snprintf(password,sizeof(password),"MiniBombers-%04u",room);
             cyw43_arch_wifi_connect_async(ssid,password,CYW43_AUTH_WPA2_AES_PSK);
         }
     }

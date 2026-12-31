@@ -1,4 +1,4 @@
-// USB lab preset only. Feed the regular launcher, PIN pad and game handlers.
+// USB lab preset only. Feed the regular launcher and game handlers.
 #include "arena.h"
 #include <string.h>
 // Single-board throughput test. Replay the same camera path at both fog
@@ -126,6 +126,22 @@ static void test_command(int command, uint32_t now, const Application *app,
             !manager.context.analog_stick);
         return;
     }
+    // Inspect an actual solo start across USB reboots. Lab profiles never save.
+    if (command=='m' && app==&launcher_application)
+    {
+        const int pitch=manager.context.display_height>=200 ? 28 : 20;
+        test_key(INPUT_TOUCH,100,22+2*pitch+pitch/2);
+        if (!test_game(app_manager_active_application(&manager))) return;
+        test_key(INPUT_A,0,0);
+        const MiniBombersGame *g=manager.active_slot->state;
+        uint32_t hash=0;
+        for (int y=0;y<MINI_BOMBERS_ROWS;y++)
+            for (int x=0;x<MINI_BOMBERS_COLUMNS;x++) hash=hash*31+g->tiles[y][x];
+        printf("SELFTEST mine=%u layout=%08lx spawn=%d,%d exit=%d,%d\n",
+            g->level,(unsigned long)hash,g->spawn_x,g->spawn_y,g->exit_x,g->exit_y);
+        test_key(INPUT_HOME,0,0);
+        return;
+    }
     if (command == 'w')
     {
         unsigned checked=0, errors=0;
@@ -147,23 +163,7 @@ static void test_command(int command, uint32_t now, const Application *app,
         return;
     }
     if (!stats || !test_game(app)) return;
-    if (command == 'P' && stats->host && !stats->tick)
-    {
-        PeerSnapshot snap;
-        manager.context.network->peer_exchange(NULL,&snap,false);
-        if (snap.room) printf("PAIR %u\n",(unsigned)snap.pin);
-    }
-    else if (command >= 'A' && command <= 'J' && !stats->host && !stats->tick)
-    {
-        const int n = command-'A', i = n ? n-1 : 10;
-        if (manager.context.analog_stick) test_key(INPUT_TOUCH,80+157*(i%3),117+46*(i/3));
-        else
-        {
-            for (int digit=0; digit<n; digit++) test_key(INPUT_UP,0,0);
-            test_key(INPUT_A,0,0);
-        }
-    }
-    else if (command == 'y') test_key(INPUT_A,0,0);
+    if (command == 'y') test_key(INPUT_A,0,0);
     else if (command == 'z') test_key(INPUT_B,0,0);
     else if (command == 'k') arena_test_report();
     else if (command == 'd' && stats->tick) network_service_test_blackout();

@@ -114,7 +114,7 @@ variant exposes more vertical scenery while preserving the same world layout.
 
 Mini Bombers is an original adaptation inspired by Skitso Productions' DOS
 gameplay, using new code and artwork. Explore a scrolling 96 x 64 mine under
-fog of war, dig through earth, collect optional treasure for cash, avoid or
+fog of war, dig through earth, collect treasure for cash, avoid or
 blast roaming monsters, and uncover the hidden exit. A pre-mission shop spends
 cash on blast range, fuse speed, and simultaneous-bomb capacity. The animated
 top-down miner faces and walks in the joystick direction. The joystick moves,
@@ -130,20 +130,20 @@ braces mark the old workings. Iron lamps hang on dry sections of masonry.
 The blocks match the local stone. Only directional TNT can tunnel through
 solid rock. Monsters can follow the track too.
 
-Each mine has three winding rivers. Follow the track to a permanent wooden
-bridge to cross. At the edges, the water fades into an impassable chasm.
+Mines have zero to four winding rivers. Each has two permanent wooden
+bridges with dirt tracks on both banks. At the edges, the water fades into an impassable chasm.
 Rivers, lakes and waterfall pools block miners, spiders and beetles.
 Shallow puddles are safe. Reedy marshes slow you to 60% speed.
 Look for an orange timber gate beside a waterfall. Dig or blast through the
 split boards to reach a chest worth $300 and one extra TNT charge. Each mine
-has two of these optional 5×3 chambers. Step into the doorway to see inside.
+has one to three of these 5×3 chambers. Step into the doorway to see inside.
 In ISO, the roof and front walls turn translucent. Step out and the roof
 looks solid again. The open frame stays visible for your return. In co-op,
 each miner sees the cutaway independently.
 Water, wall lamps and blast flames
 animate during play and freeze on pause. All gem shapes and colors pay $100.
 Animated log fires in dry clearings are safe to cross. Monsters start in
-separate regions at least 14 tiles from the entrance. Spiders and bats
+separate groups at least 16 grid steps from the starting tile. Spiders and bats
 occasionally pause or change direction.
 Red spiders chase within six tiles, violet bats fly over earth and water,
 and green slimes hop every other turn and favor deep water. Golden beetles
@@ -159,7 +159,62 @@ fade over about six seconds, while the cleared vegetation and extinguished
 fires stay that way for the rest of the mine. Marshes still slow movement
 and bridges remain usable.
 Both launcher entries share the simulation, shop, campaign and controls.
-Each launch starts a fresh mine. Only one game state is resident at a time.
+Only one game state is resident at a time.
+
+### Campaign
+
+Each solo start draws a new seed from the Pico SDK's hardware-backed random
+generator. In co-op both boards use the same room and round seed. The mine
+layout, spawn, exit and treasure placements can change on each playthrough.
+The shop shows the current goal. The 15 markers on the large screen group
+the mines by region, with a diamond for each guardian.
+
+| Region | First mine | Second mine | Guardian |
+| --- | --- | --- | --- |
+| Abandoned Mines | Find the exit | Gather 6 gems | Web Queen |
+| Flooded Depths | Gather 8 gems | Open 1 cave chest | Mire King |
+| Crystal Caverns | Gather 10 gems | Defeat 3 foes | Shardwing |
+| Forgotten Kingdom | Open 2 cave chests | Defeat 4 foes | Iron Guard |
+| Infernal Depths | Gather 12 gems | Defeat 5 foes | Ash Queen |
+
+Look for two faint wooden rungs showing through the dirt on explored ground.
+They do not appear on the map. Dig or blast to uncover a green
+ladder in ISO or a green square with a bright stripe in top-down. Once the
+goal is complete, stand on the exit and press **BTN1** or **A** to leave.
+You can explore after finding it.
+
+![Buried dirt and the uncovered exit in both views](docs/mini-bombers-exit.png)
+
+Gems give a direction at 25%, a search area on the map at 50%, a smaller
+area and a visible exit on explored ground at 75%, and the exact location
+at 100%. Blasted gems count toward the goal and survey but pay no cash.
+Completing a gem, combat or chest goal immediately marks the exact exit.
+The large pink square on a guardian map tracks the boss.
+
+Cash, equipment and lives carry over between mines. Each new region restores
+one life in solo or two in co-op, up to three or six respectively. Defeat
+restarts the current region with fresh equipment and a starting allowance.
+The shop limits the shortest fuse for each blast range and lengthens it
+automatically when needed. Leave more room to escape in mud.
+
+### New Game and Continue
+
+Use **Up/Down** to select a row and **BTN1** or **A** to confirm. The
+EP-0172 also accepts taps. **Continue** appears after your first cleared mine
+and opens the next shop with your cash, remaining lives, blast range, fuse
+and bomb capacity. Each mine starts with two TNT charges per miner.
+
+**New Game** starts at mine 1. **Region Select** starts with fresh gear at
+any unlocked region. Either choice keeps your existing checkpoint until you
+clear another mine. Mine 15 completes the campaign and keeps all regions
+available for replay. Region unlocks from earlier firmware remain available.
+
+Solo and co-op have separate saves shared by ISO and top-down. Each board
+saves when it processes a successful departure. Either board can host the
+next session. The host chooses which co-op run to use. If power goes out
+mid-mine, Continue generates a fresh layout for the last saved shop.
+Purchases and exploration since that checkpoint are lost. If power fails
+during a write, the last intact checkpoint remains available.
 
 ### Directional TNT
 
@@ -201,30 +256,25 @@ Open either Mini Bombers view on each Wi-Fi board. A Pico W with the
 Waveshare 1.14 can host or join a Pico 2 W with the EP-0172. Flash the
 matching build for each board from the same revision.
 
-On the Waveshare start screen, press **A** to play solo, **Left** to host
-or **Right** to join. Tap **Up** or **Down** to page through the guide.
+On the Waveshare, choose **How to Play** and press **Up** or **Down** to
+page through the guide.
 The same guide is available from **B** → **Help** in the mine. **A** and
 **B** on this display correspond to **BTN1** and **BTN2** below.
 
-1. Push **left** on one board to host. Wait for its PIN.
-2. Push **right** on the other to join. The Waveshare Pico W and EP-0172
-   Pico 2 W debug presets use a single digit. Set it with up/down and press
-   **BTN1** to join. For a zero PIN on the Waveshare, just press **A**.
-   On the EP-0172, tapping the digit joins immediately. For four-digit
-   pairing, use left/right to select each digit or tap all four digits on
-   the touchscreen, including leading zeros, then **ENTER**.
+1. Push **left** on one board to host. If you have co-op progress, choose
+   **Continue**, **New Game** or an unlocked region.
+2. Push **right** on the other to join automatically. No PIN is needed.
 3. The team shop opens automatically when the boards connect.
    Tap an upgrade or select it with up/down and press
    **BTN1**. Both players spend the same cash and share all upgrades.
    Press **BTN2** or tap the footer when finished. Both players must be ready.
 4. Move the red host and blue guest with the joysticks. The two views can
-   be different. **BTN2** cancels pairing or opens the map during play. After an incorrect PIN,
-   back out and choose Join again.
+   be different. **BTN2** cancels joining or opens the map during play.
 
-The host runs a temporary Wi-Fi access point. No router is needed. The guest
-uses the first nearby MB-xxxx room it finds, so run one host at a time.
-Single-digit pairing is for bench testing. Configure both boards with
-`-DAPP_COOP_QUICK_PIN=OFF` for the four-digit version. Normal Wi-Fi is interrupted
+The host creates a temporary Wi-Fi access point. No router is needed.
+The guest joins the first compatible room it finds, so start one host at a time.
+Anyone nearby with compatible software can join. The WPA2 passphrase is
+derived from the public room identifier. Normal Wi-Fi is interrupted
 during play and the firmware attempts to reconnect on exit.
 
 Dig with the joystick and press **BTN1** to plant a timed bomb. The team
@@ -240,9 +290,9 @@ When your teammate leaves the screen, follow the arrow along the edge of
 the mine. It points toward the other miner in your current view and matches
 their color, red for the host or blue for the guest.
 
-Either miner can uncover and enter the exit to win. The host presses
+Either miner can press **BTN1** on the exit once the team has met its goal. The host presses
 **BTN1** to open the next shop or retry after defeat. Cash, remaining lives
-and equipment carry over after a win. Defeat resets the team. If a board leaves the game,
+and equipment carry over after a win. Defeat restarts the region. If a board leaves the game,
 leave on the other board too and pair again to start a new session.
 
 The Temperature app samples the RP2040 internal sensor twice per second. Its

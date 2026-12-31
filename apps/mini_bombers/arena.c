@@ -44,9 +44,9 @@ void arena_test_report(void)
 enum { BOMB = 1, ISO = 2, AIM_SHIFT = 2, HEADER = 16 };
 _Static_assert(HEADER + sizeof(((Arena *)0)->history) == PEER_BYTES, "wire format");
 
-void arena_init(Arena *a, bool host, uint16_t pin)
+void arena_init(Arena *a, bool host)
 {
-    *a = (Arena){.host=host,.pin=pin,.editing=!host};
+    *a = (Arena){.host=host,.start_level=1};
 }
 
 static uint32_t random_value(void *context)
@@ -74,17 +74,14 @@ static void begin_round(Arena *a, MiniBombersGame *g, uint16_t round, uint8_t le
     else a->preview = (ArenaPreview){0};
     a->last_steer = (ArenaInput){0};
     a->random = ((uint32_t)a->link.room << 16) | round;
-    if (level == 1)
-    {
-        mini_bombers_game_init(g,random_value,a);
-        g->lives = 6;
-        g->bomb_capacity = 2;
-    }
+    if (round==1 || level==1 || g->status==MINI_BOMBERS_LOST)
+        mini_begin(g,random_value,a,true,level);
     else mini_bombers_game_start_level(g,level);
-    g->coop = true;
-    g->partner = g->miner;
-    g->partner.id = 1;
-    g->partner.player_x = 2;
+    if (a->host && a->resume.level)
+    {
+        mini_restore_shop(g,&a->resume);
+        a->resume=(MineSave){0};
+    }
     if (!a->host) mini_bombers_swap_miners(g);
 }
 
@@ -106,8 +103,10 @@ void arena_action(Arena *a, MiniBombersGame *g)
     else if (g->status == MINI_BOMBERS_PLAYING) a->bomb++;
     else if (a->host)
     {
-        const uint8_t level = g->status == MINI_BOMBERS_WON ?
-            (g->level == 255 ? 255 : g->level+1) : 1;
+        // Keep sending the winning turn until the guest can checkpoint too.
+        a->advance_requested=arena_pending(a)!=0;
+        if (a->advance_requested) return;
+        const uint8_t level=mini_next_level(g);
         begin_round(a,g,a->round == UINT16_MAX ? 1 : a->round+1,level);
     }
 }
@@ -179,7 +178,7 @@ static int8_t axis(int v)
 static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
     ArenaInput local, uint32_t elapsed)
 {
-    if (a->editing || a->busy) return;
+    if (a->busy) return;
     a->elapsed += elapsed;
     a->stale += elapsed;
     // Poll the mailbox independently of simulation time. A slow render can
@@ -222,7 +221,7 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
     if (!a->playing) return;
     if (a->host)
     {
-        if (!a->round) begin_round(a,g,1,1);
+        if (!a->round) begin_round(a,g,1,a->start_level);
         // Never overwrite an unacknowledged turn, even during a radio outage.
         if (round != a->round || tick > a->tick) return;
         if (a->shopping)
@@ -264,6 +263,7 @@ static void advance_match(Arena *a, MiniBombersGame *g, const NetworkServiceApi 
     }
     else
     {
+        if (!in[11] || in[11]>MINI_MINES) return;
         if (round != a->round) begin_round(a,g,round,in[11]);
         if (in[10]&2)
         {
@@ -353,13 +353,14 @@ void arena_preview(const Arena *a, MiniBombersGame *snapshot)
 void arena_update(Arena *a, MiniBombersGame *g, const NetworkServiceApi *net,
     bool iso, int sx, int sy, uint32_t elapsed)
 {
-    if (a->editing || a->busy) return;
+    if (a->busy) return;
     const ArenaInput local = {axis(sx),axis(sy),iso ? ISO : 0};
     const uint32_t previous_tick = a->tick;
     const uint16_t invulnerable = g->miner.invulnerable_ms;
     // Publish the applied tick before rendering, so neither end waits an
     // extra frame for the other board's acknowledgement.
     advance_match(a,g,net,local,elapsed);
+    if (a->playing && a->advance_requested && !arena_pending(a)) arena_action(a,g);
     // Header: sequence, applied tick, round, flags, level, guest input and
     // cumulative bomb press counter. The host repeats its last sixteen turns.
     uint8_t out[PEER_BYTES] = {0};

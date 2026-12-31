@@ -6,6 +6,10 @@
 
 enum
 {
+    MINI_REGION_SIZE = 3,
+    MINI_REGIONS = 5,
+    MINI_MINES = MINI_REGIONS * MINI_REGION_SIZE,
+    MINI_MAX_CAVES = 3,
     MINI_BOMBERS_COLUMNS = 96,
     MINI_BOMBERS_ROWS = 64,
     MINI_BOMBERS_CAVE_HALF_WIDTH = 2,
@@ -147,6 +151,13 @@ typedef struct MiniBombersMiner
     uint8_t id, tnt;
 } MiniBombersMiner;
 
+typedef enum { FIND_EXIT, GATHER_GEMS, HUNT, FIND_RELIC, DEFEAT_BOSS } MiniObjective;
+typedef struct
+{
+    uint8_t layout, rivers, caves, objective, target;
+    bool vertical;
+} MiniMission;
+
 typedef struct MiniBombersGame
 {
     uint8_t tiles[MINI_BOMBERS_ROWS][MINI_BOMBERS_COLUMNS];
@@ -175,6 +186,9 @@ typedef struct MiniBombersGame
     uint8_t blast_radius;
     uint8_t bomb_capacity;
     uint8_t level;
+    int8_t spawn_x, spawn_y;
+    uint8_t gems, kills, relics, boss_hp;
+    uint16_t boss_stun_ms;
     MiniBombersStatus status;
 } MiniBombersGame;
 
@@ -196,6 +210,11 @@ static inline MiniBombersTile mini_bombers_visible_tile(const MiniBombersGame *g
         const int bank=x==0 ? 1 : MINI_BOMBERS_COLUMNS-2;
         if (mini_bombers_deep_water(g->tiles[y][bank])) return MINI_BOMBERS_STREAM;
     }
+    if (y==0 || y==MINI_BOMBERS_ROWS-1)
+    {
+        const int bank=y==0 ? 1 : MINI_BOMBERS_ROWS-2;
+        if (g->tiles[bank][x]==MINI_BOMBERS_STREAM) return MINI_BOMBERS_STREAM;
+    }
     return mini_bombers_terrain(g->tiles[y][x]);
 }
 
@@ -206,8 +225,16 @@ void mini_bombers_game_init(
     MiniBombersRandomSource random_source,
     void *random_context);
 void mini_bombers_game_start_level(MiniBombersGame *game, uint8_t level);
-int mini_bombers_valley(int sector, unsigned level);
-int mini_bombers_river_row(int x, int sector, unsigned level);
+const MiniMission *mini_mission(unsigned level);
+unsigned mini_region(unsigned level);
+const char *mini_region_name(unsigned level);
+const char *mini_boss_name(unsigned level);
+unsigned mini_remaining(const MiniBombersGame *g);
+unsigned mini_exit_hint(const MiniBombersGame *g);
+bool mini_at_exit(const MiniBombersGame *g);
+uint8_t mini_shop_lives(const MiniBombersGame *game, uint8_t level);
+uint8_t mini_next_level(const MiniBombersGame *g);
+void mini_begin(MiniBombersGame *g, MiniBombersRandomSource source, void *ctx, bool coop, uint8_t level);
 bool mini_bombers_game_move(
     MiniBombersGame *game,
     MiniBombersDirection direction);
@@ -231,6 +258,7 @@ bool mini_bombers_game_has_flame(
     const MiniBombersGame *game,
     int x,
     int y);
+unsigned mini_minimum_fuse(unsigned radius);
 uint16_t mini_bombers_game_upgrade_cost(
     const MiniBombersGame *game,
     MiniBombersEquipment equipment);

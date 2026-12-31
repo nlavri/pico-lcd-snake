@@ -1,4 +1,6 @@
 #include <assert.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "mini_bombers_game.h"
 
@@ -14,9 +16,10 @@ static int check_routes(const MiniBombersGame *g)
     int falls = 0;
     bool seen[MINI_BOMBERS_ROWS][MINI_BOMBERS_COLUMNS] = {0};
     int queue[MINI_BOMBERS_ROWS * MINI_BOMBERS_COLUMNS];
+    int parent[MINI_BOMBERS_ROWS * MINI_BOMBERS_COLUMNS];
     int count = 1;
-    queue[0] = MINI_BOMBERS_COLUMNS + 1;
-    seen[1][1] = true;
+    queue[0] = MINI_BOMBERS_COLUMNS*g->spawn_y + g->spawn_x;
+    seen[g->spawn_y][g->spawn_x] = true;
     for (int i = 0; i < count; i++)
     {
         const int steps[] = {-1, 1, -MINI_BOMBERS_COLUMNS, MINI_BOMBERS_COLUMNS};
@@ -26,35 +29,36 @@ static int check_routes(const MiniBombersGame *g)
             const int x = next % MINI_BOMBERS_COLUMNS, y = next / MINI_BOMBERS_COLUMNS;
             if (seen[y][x] || mini_bombers_blocks_miner(g->tiles[y][x])) continue;
             seen[y][x] = true;
+            parent[next]=queue[i];
             queue[count++] = next;
         }
     }
     assert(seen[g->exit_y][g->exit_x]);
-    assert(g->tiles[2][3] == MINI_BOMBERS_CAMPFIRE);
+    assert(seen[g->spawn_y][g->spawn_x+1]);
+    assert(abs(g->exit_x-g->spawn_x)+abs(g->exit_y-g->spawn_y)>=52);
+    const MiniMission *m=mini_mission(g->level);
     for (int i = 0; i < g->enemies_remaining; i++)
     {
         const MiniBombersEnemy *e = &g->enemies[i];
-        const int dx = e->x-1, dy = e->y-1;
-        assert(dx*dx+dy*dy >= 14*14);
+        const int dx = e->x-g->spawn_x, dy = e->y-g->spawn_y;
+        assert(abs(dx)+abs(dy) >= 16);
         assert(seen[e->y][e->x]);
         assert(g->tiles[e->y][e->x] != MINI_BOMBERS_CAMPFIRE);
         for (int j = 0; j < i; j++)
         {
             const int a = e->x-g->enemies[j].x, b = e->y-g->enemies[j].y;
-            assert(a*a+b*b >= 8*8);
+            assert(abs(a)+abs(b) >= 10);
         }
     }
-    int bridges=0, roads=0, pools=0, marsh=0, fungi=0, rooms=0, previous=0;
+    int bridges=0, roads=0, pools=0, marsh=0, rooms=0, gems=0;
     for (int y=1; y<MINI_BOMBERS_ROWS-1; y++)
     {
-        int first=0, last=0;
         for (int x=1; x<MINI_BOMBERS_COLUMNS-1; x++)
         {
             const int tile=g->tiles[y][x];
             assert(seen[y][x] == !mini_bombers_blocks_miner(tile));
             if (tile == MINI_BOMBERS_LAKE) pools++;
             if (tile == MINI_BOMBERS_MARSH) marsh++;
-            if (tile == MINI_BOMBERS_FUNGUS) fungi++;
             if (tile == MINI_BOMBERS_CRACK)
             {
                 rooms++;
@@ -68,53 +72,55 @@ static int check_routes(const MiniBombersGame *g)
                 falls++;
                 assert(g->tiles[y-1][x]==MINI_BOMBERS_ROCK);
             }
-            if (tile == MINI_BOMBERS_TARMAC || tile == MINI_BOMBERS_BRIDGE)
-            {
-                if (!first) first=x;
-                else assert(x==last+1);
-                last=x;
-                roads++;
-            }
-            if (tile == MINI_BOMBERS_BRIDGE)
+            gems+=tile==MINI_BOMBERS_TREASURE;
+            roads+=tile==MINI_BOMBERS_TARMAC;
+            if (tile==MINI_BOMBERS_BRIDGE)
             {
                 bridges++;
-                assert(g->tiles[y-1][x]==MINI_BOMBERS_TARMAC);
-                assert(g->tiles[y+1][x]==MINI_BOMBERS_TARMAC);
-                assert(mini_bombers_deep_water(g->tiles[y][x-1]));
-                assert(mini_bombers_deep_water(g->tiles[y][x+1]));
+                int u=m->vertical,v=!u;
+                for (int d=-1;d<=1;d+=2)
+                {
+                    assert(g->tiles[y+d*v][x+d*u]==MINI_BOMBERS_TARMAC);
+                    assert(mini_bombers_deep_water(g->tiles[y+d*u][x+d*v]));
+                }
             }
         }
-        assert(first && last-first<=2);
-        if (previous) assert(previous==first || previous==last);
-        previous = first==previous ? last : first;
     }
-    for (int sector=0; sector<3; sector++)
-    {
-        int bends=0, decks=0;
-        for (int x=1; x<MINI_BOMBERS_COLUMNS-1; x++)
+    assert(gems==g->treasures_remaining);
+    int mouths=0;
+    for (int i=1;i<(m->vertical ? MINI_BOMBERS_COLUMNS : MINI_BOMBERS_ROWS)-1;i++)
+        for (int edge=0;edge<2;edge++)
         {
-            const int y=mini_bombers_river_row(x,sector,g->level);
-            const int tile=g->tiles[y][x];
-            assert(mini_bombers_deep_water(tile) || tile==MINI_BOMBERS_BRIDGE);
-            decks += tile==MINI_BOMBERS_BRIDGE;
-            if (x==1 || x==MINI_BOMBERS_COLUMNS-2)
-            {
-                const int edge=x==1 ? 0 : MINI_BOMBERS_COLUMNS-1;
-                assert(g->tiles[y][edge]==MINI_BOMBERS_ROCK);
-                assert(mini_bombers_visible_tile(g,edge,y)==MINI_BOMBERS_STREAM);
-            }
-            if (x==1) continue;
-            const int prev=mini_bombers_river_row(x-1,sector,g->level);
-            if (prev==y) continue;
-            bends++;
-            assert(prev==y-1 || prev==y+1);
-            assert(mini_bombers_deep_water(g->tiles[prev][x]) ||
-                mini_bombers_deep_water(g->tiles[y][x-1]));
+            int x=m->vertical ? i : edge*(MINI_BOMBERS_COLUMNS-1);
+            int y=m->vertical ? edge*(MINI_BOMBERS_ROWS-1) : i;
+            assert(g->tiles[y][x]==MINI_BOMBERS_ROCK);
+            mouths+=mini_bombers_visible_tile(g,x,y)==MINI_BOMBERS_STREAM;
         }
-        assert(bends>=10 && decks==1);
+    assert(mouths==2*m->rivers);
+    assert(bridges==2*m->rivers && roads<200 && (!m->rivers || (pools && marsh)));
+    assert(rooms==m->caves && falls==rooms);
+
+    // Walk the shortest path with normal digging and no purchases. Isolate
+    // terrain from combat and leave the caller's simulation untouched.
+    MiniBombersGame trial=*g;
+    trial.miner.invulnerable_ms=5000;
+    int length=0;
+    const int origin=queue[0];
+    for (int i=g->exit_y*MINI_BOMBERS_COLUMNS+g->exit_x;i!=origin;i=parent[i])
+        queue[length++]=i;
+    assert(length>=52);
+    for (int i=length-1;i>=0;i--)
+    {
+        const int delta=queue[i]-parent[queue[i]];
+        const MiniBombersDirection dir=delta==-MINI_BOMBERS_COLUMNS ? MINI_BOMBERS_DIRECTION_UP :
+            delta==MINI_BOMBERS_COLUMNS ? MINI_BOMBERS_DIRECTION_DOWN :
+            delta>0 ? MINI_BOMBERS_DIRECTION_RIGHT : MINI_BOMBERS_DIRECTION_LEFT;
+        assert(mini_bombers_game_move(&trial,dir));
+        if (!i) assert(mini_bombers_game_move(&trial,dir)); // Uncover, then step in.
+        assert(trial.miner.player_x==queue[i]%MINI_BOMBERS_COLUMNS);
+        assert(trial.miner.player_y==queue[i]/MINI_BOMBERS_COLUMNS);
     }
-    assert(bridges==3 && roads<160 && pools && marsh && fungi);
-    assert(rooms==2 && falls==2);
+    assert(mini_at_exit(&trial) && trial.status==MINI_BOMBERS_PLAYING);
     return falls;
 }
 
@@ -489,6 +495,8 @@ int main(void)
         MiniBombersGame miner;
         uint32_t rng = 11;
         mini_bombers_game_init(&miner, deterministic_random, &rng);
+        miner.miner.player_x=miner.miner.player_y=1;
+        miner.tiles[1][2]=MINI_BOMBERS_FLOOR;
         assert(mini_bombers_game_move(&miner, MINI_BOMBERS_DIRECTION_RIGHT));
         assert(!miner.miner.dig_ms);
         miner.tiles[1][3] = MINI_BOMBERS_DIRT;
@@ -508,6 +516,25 @@ int main(void)
         mini_bombers_game_update(&miner, miner.bomb_fuse_ms);
         assert(!miner.miner.dig_ms && mini_bombers_terrain(miner.tiles[1][4]) == MINI_BOMBERS_BARE);
     }
+    MiniBombersGame loadout={.cash=10000,.blast_radius=2,.bomb_fuse_ms=1500};
+    for (int radius=2;radius<=MINI_BOMBERS_MAX_RANGE;radius++)
+    {
+        if (radius>2) assert(mini_bombers_game_buy_upgrade(&loadout,MINI_BOMBERS_EQUIPMENT_BLAST));
+        while (mini_bombers_game_buy_upgrade(&loadout,MINI_BOMBERS_EQUIPMENT_FUSE)) {}
+        assert(loadout.bomb_fuse_ms==mini_minimum_fuse(radius));
+        assert((loadout.bomb_fuse_ms-250)*6>=(radius+1)*1000);
+    }
+    // Gem surveys count salvage from explosions without awarding pickup cash.
+    MiniBombersGame survey={.level=1,.treasures_remaining=32,.enemy_step_ms=440,
+        .lives=3,.blast_radius=2,.exit_x=20,.exit_y=20};
+    survey.tiles[20][20]=MINI_BOMBERS_HIDDEN_EXIT;
+    for (int i=1;i<=32;i++)
+    {
+        survey.tiles[9][10]=MINI_BOMBERS_TREASURE;
+        survey.bombs[0]=(MiniBombersBomb){1,10,10,true,0};
+        mini_bombers_game_update(&survey,1);
+        assert(mini_exit_hint(&survey)==i/8u && !survey.cash);
+    }
     check_blasts();
     check_enemy_blasts();
     MiniBombersGame game;
@@ -523,10 +550,12 @@ int main(void)
     assert(mini_bombers_walk(&game, 2000, 0, false, 50));
     assert(game.miner.offset_x > slow * 2);
     mini_bombers_game_init(&game, deterministic_random, &seed);
+    game.miner.player_x=game.miner.player_y=1;
     for (int i = 0; i < 6; i++)
         mini_bombers_walk(&game, -1500, 1500, false, 50);
     assert(game.miner.player_x == 1 && game.miner.offset_x > -88 && game.miner.player_y > 1);
     mini_bombers_game_init(&game, deterministic_random, &seed);
+    game.miner.player_x=game.miner.player_y=1;
     game.tiles[2][2] = MINI_BOMBERS_ROCK;
     for (int i = 0; i < 3; i++)
     {
@@ -539,14 +568,15 @@ int main(void)
     assert(game.bomb_capacity == 1);
     assert(game.bomb_fuse_ms == 1500);
     assert(game.level == 1);
-    assert(game.enemy_step_ms == 400);
+    assert(game.enemy_step_ms == 440);
     assert(game.treasures_remaining == 32);
-    assert(game.enemies_remaining == 6);
+    assert(game.enemies_remaining == 5);
     assert(game.tiles[game.exit_y][game.exit_x] ==
         MINI_BOMBERS_HIDDEN_EXIT);
-    assert(mini_bombers_game_is_revealed(&game, 1, 1));
-    assert(!mini_bombers_game_is_revealed(
-        &game, MINI_BOMBERS_COLUMNS - 2, MINI_BOMBERS_ROWS - 2));
+    assert(mini_bombers_game_is_revealed(&game,game.spawn_x,game.spawn_y));
+    assert(!mini_bombers_game_is_revealed(&game,game.exit_x,game.exit_y));
+    game.miner.player_x=game.miner.player_y=1;
+    game.tiles[1][2]=MINI_BOMBERS_FLOOR;
     for (int x = 0; x < MINI_BOMBERS_COLUMNS; x++)
     {
         assert(game.tiles[0][x] == MINI_BOMBERS_ROCK);
@@ -572,8 +602,8 @@ int main(void)
     game.miner.player_y = 1;
     assert(mini_bombers_game_update(&game, 1500));
     assert(!game.bombs[0].active);
-    assert(mini_bombers_game_has_flame(&game, 1, 1));
-    assert(mini_bombers_game_has_flame(&game, 2, 1));
+    assert(mini_bombers_game_has_flame(&game, game.spawn_x, game.spawn_y));
+    assert(mini_bombers_game_has_flame(&game, game.spawn_x+1, game.spawn_y));
 
     const int exit_x = game.exit_x;
     const int exit_y = game.exit_y;
@@ -586,6 +616,7 @@ int main(void)
     assert(game.status == MINI_BOMBERS_PLAYING);
     assert(mini_bombers_game_move(
         &game, MINI_BOMBERS_DIRECTION_RIGHT));
+    assert(game.status==MINI_BOMBERS_PLAYING && mini_bombers_game_place_bomb(&game));
     assert(game.status == MINI_BOMBERS_WON);
 
     game.cash = 1000;
@@ -606,18 +637,49 @@ int main(void)
     assert(game.blast_radius == 3);
     assert(game.bomb_fuse_ms == 1250);
     assert(game.bomb_capacity == 2);
-    assert(game.enemies_remaining == MINI_BOMBERS_MAX_ENEMIES);
-    assert(game.enemy_step_ms == 346);
-    assert(game.treasures_remaining == 44);
+    assert(game.enemies_remaining == 6);
+    assert(game.enemy_step_ms == 410);
+    assert(game.treasures_remaining == 36);
     assert(game.status == MINI_BOMBERS_PLAYING);
-    int falls = 0;
-    for (unsigned level = 1; level <= UINT8_MAX; level++)
-    {
-        mini_bombers_game_start_level(&game, (uint8_t)level);
-        falls += check_routes(&game);
-        assert(game.enemies_remaining >= 6);
-    }
-
-    assert(falls > 0);
+    for (int mode=0;mode<2;mode++)
+        for (int level=1;level<=MINI_MINES;level++)
+        {
+            unsigned exits=0;
+            for (int run=0;run<40;run++)
+            {
+                mini_begin(&game,deterministic_random,&seed,mode,level);
+                check_routes(&game);
+                exits|=1u<<((game.exit_x>=48)+2*(game.exit_y>=32));
+                assert(game.enemy_step_ms>=300 && game.enemy_step_ms<=440);
+                assert(game.enemies_remaining==5+mini_region(level)+mode);
+                assert(!mini_exit_hint(&game));
+                game.miner.player_x=game.exit_x;
+                game.miner.player_y=game.exit_y;
+                game.tiles[game.exit_y][game.exit_x]=MINI_BOMBERS_OPEN_EXIT;
+                const MiniMission *m=mini_mission(level);
+                if (m->objective!=FIND_EXIT) assert(!mini_bombers_game_place_bomb(&game));
+                if (m->objective==DEFEAT_BOSS)
+                {
+                    assert(game.boss_hp==m->target+mode);
+                    game.miner.invulnerable_ms=10000;
+                    MiniBombersEnemy *e=&game.enemies[0];
+                    while (game.boss_hp)
+                    {
+                        const int hp=game.boss_hp;
+                        game.bombs[0]=(MiniBombersBomb){1,e->x,e->y,true,0};
+                        game.bombs[1]=game.bombs[0];
+                        mini_bombers_game_update(&game,1);
+                        assert(game.boss_hp==hp-1 && e->alive==!!game.boss_hp);
+                        mini_bombers_game_update(&game,701);
+                    }
+                }
+                else game.gems=game.relics=game.kills=m->target;
+                assert(mini_bombers_game_place_bomb(&game) && game.status==MINI_BOMBERS_WON);
+                assert(mini_next_level(&game)==level%MINI_MINES+1);
+                game.status=MINI_BOMBERS_LOST;
+                assert(mini_next_level(&game)==1+3*mini_region(level));
+            }
+            assert(exits==15);
+        }
     return 0;
 }

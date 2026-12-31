@@ -30,6 +30,7 @@ add_library(app_platform STATIC
     rp2040/log.c
     rp2040/network_credentials.c
     rp2040/preferences.c
+    rp2040/mine_save.c
     rp2040/spi_dma.c
     rp2040/temperature.c
     rp2040/time.c
@@ -64,6 +65,7 @@ target_link_libraries(app_platform
         hardware_i2c
         hardware_spi
         pico_flash
+        pico_rand
 )
 
 if(PICO_BOARD STREQUAL "pico_w" AND APP_HARDWARE STREQUAL "waveshare_pico_lcd_1_14")
