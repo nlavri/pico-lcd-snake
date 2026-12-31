@@ -27,6 +27,14 @@
 #include "doomtype.h"
 #include "d_event.h"
 #include "i_input.h"
+#if DOOM_EP0172_PICO2
+#include "ep0172/buttons.h"
+#if DOOM_EP0172_USB_TEST
+#include "doom/m_menu.h"
+#include "picodoom.h"
+#endif
+#include "doom/g_game.h"
+#endif
 #include "i_system.h"
 #include "i_video.h"
 #include "m_argv.h"
@@ -630,21 +638,78 @@ static void board_input_poll(void)
     const bool right = board_input_pressed(BOARD_KEY_RIGHT_PIN);
     const bool click = board_input_pressed(BOARD_KEY_CLICK_PIN);
 #endif
-    const bool a = board_input_pressed(BOARD_KEY_A_PIN);
-    const bool b = board_input_pressed(BOARD_KEY_B_PIN);
+    bool a = board_input_pressed(BOARD_KEY_A_PIN);
+    bool b = board_input_pressed(BOARD_KEY_B_PIN);
+#if DOOM_EP0172_USB_TEST
+    // Exercise the same keyboard events as the board, only in bench builds.
+    int code = getchar_timeout_us(0);
+#if DOOM_EP0172_NATIVE
+    if (code == 'W') pd_test_weapons();
+#endif
+    if (code == '?') {
+#if DOOM_EP0172_HIRES
+        printf("VIDEO gamma=%d smooth=%d filter=%d\n", usegamma, ep0172_smooth, ep0172_filter);
+#endif
+    }
+    static bool test_btn1, test_btn2, test_turn, test_forward;
+    if (code >= '1' && code <= '9') {
+        test_turn = test_forward = test_btn1 = test_btn2 = false;
+        M_ClearMenus();
+        G_DeferedInitNew(sk_medium, 1, code - '0', false);
+    }
+    if (code == 'w') test_forward = true;
+    if (code == 's') test_forward = false;
+    if (code == 't') test_turn = true;
+    if (code == 's') test_turn = false;
+    if (code == 'f') test_btn1 = true;
+    if (code == 'r') test_btn1 = false;
+    a |= test_btn1;
+    if (code == '+') test_btn2 = true;
+    if (code == '-') test_btn2 = false;
+    b |= test_btn2;
+    int sc = code == 'a' ? SDL_SCANCODE_RETURN : code == 'b' ? SDL_SCANCODE_ESCAPE :
+             code == 'u' ? SDL_SCANCODE_UP : code == 'd' ? SDL_SCANCODE_DOWN : 0;
+    if (sc) {
+        pico_key_down(sc, 0, 0);
+        pico_key_up(sc, 0, 0);
+    }
+#endif
     const bool menu = a && b;
+    // A held menu selection must not fire a shot when the game resumes.
+    // Also ignore the last button released after a menu chord.
+    static bool chord, was_in_menu;
+    if (menu || (was_in_menu && !menuactive)) chord = true;
+    if (!a && !b) chord = false;
+    was_in_menu = menuactive;
+    const uint32_t now = time_us_32();
+#if DOOM_EP0172_PICO2
+    static ep0172_button_t btn2;
+    ep0172_action_t action = ep0172_button_update(&btn2, b, menuactive || chord, now);
+    if (action != EP_IDLE) G_QueueBoardAction(action == EP_WEAPON);
+#endif
     const bool observed[] = {
+#if DOOM_EP0172_USB_TEST
+        up || test_forward,
+#else
         up,
+#endif
         down,
         left,
+#if DOOM_EP0172_USB_TEST
+        right || test_turn,
+#else
         right,
-        click || (a && !menu && menuactive),
-        a && !menu && !menuactive,
-        b && !menu && !menuactive,
-        b && !menu && menuactive,
+#endif
+        click || (a && !chord && menuactive),
+        a && !chord && !menuactive,
+#if DOOM_EP0172_PICO2
+        false, // A hold queues Use for exactly one game tic.
+#else
+        b && !chord && !menuactive,
+#endif
+        b && !chord && menuactive,
         menu,
     };
-    const uint32_t now = time_us_32();
 
     for (size_t i = 0; i < arrlen(board_keys); ++i) {
         board_input_update_key(&board_keys[i], observed[i], now);

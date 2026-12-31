@@ -60,8 +60,9 @@ With the Doom frame-rate setting `B1 40 10` applied to the running display,
 the counter wrapped about every 26.55 ms (37.7 Hz) and reached 483.
 Individual samples occasionally jumped. Reject implausible jumps and
 bound any wait for wrap. The landscape window swaps the panel axes, so a
-wrap alone does not guarantee a tear-free horizontal transfer. The ordinary
-apps and Doom drivers do not yet use this readback.
+wrap alone does not guarantee a tear-free horizontal transfer. The
+[Pico 2 Doom driver](../../firmware/doom/README.md#pico-2-w-scan-synchronization)
+uses this readback and writes in native scan order. Apps remain independent.
 
 ## Display and memory design
 

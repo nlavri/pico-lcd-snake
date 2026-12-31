@@ -114,6 +114,8 @@ isb_int16_t viewangletox[FINEANGLES / 2];
 // to the lowest viewangle that maps back to x ranges
 // from clipangle to -clipangle.
 angle_t xtoviewangle[SCREENWIDTH + 1];
+#elif DOOM_EP0172_HIRES
+#include "ep0172_angles.inc"
 #else
 const uint16_t xtoviewangle_[SCREENWIDTH + 1] = {
         0x2008, 0x1fe0, 0x1fc0, 0x1fa0, 0x1f80, 0x1f60, 0x1f40, 0x1f18, 0x1ef8, 0x1ed8, 0x1eb0, 0x1e90, 0x1e70, 0x1e48, 0x1e28, 0x1e00,
@@ -984,6 +986,12 @@ void R_ExecuteSetViewSize(void) {
 
     setsizeneeded = false;
 
+#if DOOM_EP0172_HIRES
+    // Projection and frame storage have one fixed view size.
+    scaledviewwidth = SCREENWIDTH;
+    viewheight = MAIN_VIEWHEIGHT;
+    detailshift = 0;
+#else
     if (setblocks == 11) {
         scaledviewwidth = SCREENWIDTH;
         viewheight = SCREENHEIGHT;
@@ -993,6 +1001,7 @@ void R_ExecuteSetViewSize(void) {
     }
 
     detailshift = setdetail;
+#endif
     viewwidth = scaledviewwidth >> detailshift;
 
     centery = viewheight / 2;
@@ -1021,10 +1030,14 @@ void R_ExecuteSetViewSize(void) {
 
     R_InitTextureMapping();
 
-    // psprite scales
+#if DOOM_EP0172_HIRES
+    // Weapon placement is in the original 320x200 coordinate system.
+    pspritescale = FRACUNIT * viewwidth / 320;
+    pspriteiscale = FRACUNIT * 320 / viewwidth;
+#else
     pspritescale = FRACUNIT * viewwidth / SCREENWIDTH;
     pspriteiscale = FRACUNIT * SCREENWIDTH / viewwidth;
-
+#endif
     // thing clipping
     for (i = 0; i < viewwidth; i++)
         maxfloorceilingcliparray[i] = viewheight + FLOOR_CEILING_CLIP_OFFSET;
@@ -1179,6 +1192,14 @@ void R_RenderPlayerView(player_t *player) {
     R_VideoClear();
 #endif
 #endif
+#if DOOM_EP0172_STREAM
+    R_RebuildViewColumns();
+}
+
+// Repeat visibility for a horizontal range without advancing the camera,
+// game clock, input, or frame counters. Clipping is done at column insertion.
+void R_RebuildViewColumns(void) {
+#endif
     // Clear buffers.
     R_ClearClipSegs();
     R_ClearDrawSegs();
@@ -1209,6 +1230,9 @@ void R_RenderPlayerView(player_t *player) {
     }
 #endif
 
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_NATIVE
+    if (pd_weapon_test_active()) return; // Isolate weapons on a known background.
+#endif
     node_coord_t bbox[4] = { 32767, -32768, -32768, 32767 };
     R_RenderBSPNode(numnodes -1, bbox);
 #endif

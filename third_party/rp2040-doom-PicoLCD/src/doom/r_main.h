@@ -174,6 +174,9 @@ R_AddPointToBox
 
 // Called by G_Drawer.
 void R_RenderPlayerView (player_t *player);
+#if DOOM_EP0172_STREAM
+void R_RebuildViewColumns(void);
+#endif
 
 // Called by startup code.
 void R_Init (void);

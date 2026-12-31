@@ -2644,6 +2644,105 @@ void P_UnArchiveSpecials (void)
 #include "hardware/timer.h"
 #include "picodoom.h"
 
+#if DOOM_EP0172_PICO2
+// Keep each save in its own erase sectors. The final two sectors belong
+// to the apps firmware (preferences and network credentials).
+#define SLOT_BYTES (12u * FLASH_SECTOR_SIZE)
+const uint8_t *get_end_of_flash(void) {
+    return (const uint8_t *)(XIP_BASE + PICO_FLASH_SIZE_BYTES - 2 * FLASH_SECTOR_SIZE);
+}
+#include "hardware/flash.h"
+#include "i_video.h"
+#include "pico/ep0172/display_settings.h"
+
+#define SETTINGS_SIZE (2u * FLASH_SECTOR_SIZE)
+static const uint8_t *settings_base(void) {
+    const uint8_t *base = get_end_of_flash() - SAVE_SLOT_COUNT * SLOT_BYTES - SETTINGS_SIZE;
+    return base >= whd_map_base + whdheader->size ? base : NULL;
+}
+
+static const ep0172_settings_t *latest_settings(void) {
+    const uint8_t *base = settings_base();
+    if (!base) return NULL;
+    const ep0172_settings_t *latest = NULL;
+    for (unsigned i = 0; i < SETTINGS_SIZE; i += FLASH_PAGE_SIZE) {
+        const ep0172_settings_t *entry = (const ep0172_settings_t *)(base + i);
+        if (ep0172_settings_newer(entry, latest)) latest = entry;
+    }
+    return latest;
+}
+
+void P_LoadDisplaySettings(void) {
+    const ep0172_settings_t *entry = latest_settings();
+    if (!entry) return;
+    usegamma = entry->gamma;
+#if DOOM_EP0172_HIRES
+    ep0172_smooth = entry->smooth;
+    ep0172_filter = entry->filter != 0;
+#endif
+}
+
+boolean P_SaveDisplaySettings(void) {
+    const uint8_t *base = settings_base();
+    if (!base) return false;
+    const ep0172_settings_t *last = latest_settings();
+#if DOOM_EP0172_HIRES
+    bool smooth = ep0172_smooth;
+    bool filter = ep0172_filter;
+#else
+    bool smooth = !last || last->smooth;
+    bool filter = !last || last->filter;
+#endif
+    if (last && last->gamma == usegamma && last->smooth == smooth
+        && (last->filter != 0) == filter) return true;
+    unsigned offset = last ? (const uint8_t *)last - base + FLASH_PAGE_SIZE : 0;
+    // Skip partially programmed pages following an interrupted write.
+    while (offset % FLASH_SECTOR_SIZE) {
+        unsigned i = 0;
+        while (i < FLASH_PAGE_SIZE && base[offset + i] == 0xff) ++i;
+        if (i == FLASH_PAGE_SIZE) break;
+        offset += FLASH_PAGE_SIZE;
+    }
+    offset %= SETTINGS_SIZE;
+    uint8_t page[FLASH_PAGE_SIZE] __aligned(4);
+    memset(page, 0xff, sizeof(page));
+    ep0172_settings_t entry = ep0172_settings_make(last ? last->sequence + 1 : 1,
+                                                   usegamma, smooth, filter);
+    memcpy(page, &entry, sizeof(entry));
+    unsigned address = (uintptr_t)(base + offset) - XIP_BASE;
+    pd_start_save_pause();
+    uint32_t irq = save_and_disable_interrupts();
+    if (!(offset % FLASH_SECTOR_SIZE)) flash_range_erase(address, FLASH_SECTOR_SIZE);
+    flash_range_program(address, page, sizeof(page));
+    restore_interrupts(irq);
+    pd_end_save_pause();
+    return !memcmp(base + offset, page, sizeof(page));
+}
+
+static const uint8_t *slot_end(int slot) {
+    if ((unsigned)slot >= SAVE_SLOT_COUNT) return NULL;
+    const uint8_t *end = get_end_of_flash() - slot * SLOT_BYTES;
+    return end - SLOT_BYTES >= whd_map_base + whdheader->size ? end : NULL;
+}
+
+void P_SaveGameGetExistingFlashSlotAddresses(flash_slot_info_t *slots, int count) {
+    memset(slots, 0, count * sizeof(*slots));
+    for (int i = 0; i < count; ++i) {
+        const uint8_t *end = slot_end(i);
+        if (!end) continue;
+        const uint8_t *index = end - 4;
+        unsigned size = index[2] | (index[3] << 8);
+        if (index[0] != 0x53 || index[1] != i || size < SAVESTRINGSIZE || size > SLOT_BYTES - 8)
+            continue;
+        const uint8_t *start = index - size - 4;
+        if (start[0] == 0xb7 && start[1] == i &&
+            start[2] == (index[2] ^ 0x55) && start[3] == (index[3] ^ 0xaa)) {
+            slots[i].data = start + 4;
+            slots[i].size = size;
+        }
+    }
+}
+#else
 const uint8_t *get_end_of_flash(void) {
     static const uint8_t *end_of_flash;
     if (!end_of_flash) {
@@ -2690,6 +2789,8 @@ void P_SaveGameGetExistingFlashSlotAddresses(flash_slot_info_t *slots, int count
         slots[i].size = 0;
     }
 }
+
+#endif
 
 typedef struct {
     const uint8_t *dest;
@@ -2739,6 +2840,11 @@ static void __no_inline_not_in_flash_func(write_flash_elements)(const flash_writ
 }
 
 boolean __noinline P_SaveGameWriteFlashSlot(int slot, const uint8_t *buffer, uint size, uint8_t *buffer4k) {
+#if DOOM_EP0172_PICO2
+    const uint8_t *prev_slot_bottom = slot_end(slot);
+    if (!prev_slot_bottom || size > SLOT_BYTES - 8) return false;
+    pd_start_save_pause();
+#else
 #define MAX_SLOTS 8
 #define SLOT_OVERHEAD 8
     flash_slot_info_t slots[MAX_SLOTS];
@@ -2780,6 +2886,7 @@ boolean __noinline P_SaveGameWriteFlashSlot(int slot, const uint8_t *buffer, uin
 //        printf("Need to move %p->%p (+%04x) to %p->%p\n", from_bottom, from_top, element.size, to_top - element.size, to_top);
         write_flash_elements(&element, 1, to_top - element.size, to_top, buffer4k, to_top < from_top);
     }
+#endif
     if (buffer) {
         uint8_t high_marker[] = {
                 0x53, (uint8_t) slot, size & 0xff, (size >> 8) & 0xff
@@ -2807,6 +2914,12 @@ boolean __noinline P_SaveGameWriteFlashSlot(int slot, const uint8_t *buffer, uin
         };
         write_flash_elements(elements, count_of(elements), prev_slot_bottom - 8 - size, prev_slot_bottom, buffer4k,
                              true);
+#if DOOM_EP0172_PICO2
+    } else {
+        const uint8_t blank[4] = {0};
+        flash_write_element clear = {prev_slot_bottom - 4, blank, 4};
+        write_flash_elements(&clear, 1, clear.dest, prev_slot_bottom, buffer4k, true);
+#else
     } else if (slot == last_slot && slots[slot].data) {
 //        printf("Nuking slot %d\n", slot);
         uint8_t dummy[4] = {0};
@@ -2816,9 +2929,17 @@ boolean __noinline P_SaveGameWriteFlashSlot(int slot, const uint8_t *buffer, uin
                 .src = dummy
         };
         write_flash_elements(&element, 1, element.dest, element.dest+4, buffer4k, true);
+#endif
     }
     pd_end_save_pause();
+#if DOOM_EP0172_PICO2
+    flash_slot_info_t check[SAVE_SLOT_COUNT];
+    P_SaveGameGetExistingFlashSlotAddresses(check, SAVE_SLOT_COUNT);
+    if (!buffer) return !check[slot].data;
+    return check[slot].data && check[slot].size == size && !memcmp(check[slot].data, buffer, size);
+#else
     return true;
+#endif
 }
 
 #endif

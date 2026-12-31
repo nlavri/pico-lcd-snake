@@ -59,6 +59,12 @@
 #include "picodoom.h"
 #include "image_decoder.h"
 #include "pico-screens/screen.h"
+#if DOOM_EP0172_PICO2
+#include "ep0172/color.h"
+#if DOOM_EP0172_CANVAS
+#include "pico-screens/screens/st7796_480_320_ep0172.h"
+#endif
+#endif
 #if PICO_ON_DEVICE
 #include "hardware/dma.h"
 #include "hardware/structs/xip_ctrl.h"
@@ -129,21 +135,38 @@ boolean screenvisible = true;
 
 boolean screensaver_mode = false;
 
+#if DOOM_EP0172_PICO2
+isb_int8_t usegamma = 1;
+#else
 isb_int8_t usegamma = 0;
+#endif
+#if DOOM_EP0172_HIRES
+boolean ep0172_smooth = true;
+boolean ep0172_filter = true;
+#endif
 
 // Joystick/gamepad hysteresis
 unsigned int joywait = 0;
 
 pixel_t *I_VideoBuffer; // todo can't have this
 
+#if DOOM_EP0172_CANVAS
+boolean ep0172_transition;
+uint8_t __aligned(4) frame_buffer[1][SCREENWIDTH * SCREENHEIGHT];
+#else
 uint8_t __aligned(4) frame_buffer[2][SCREENWIDTH*MAIN_VIEWHEIGHT];
+#endif
 static uint16_t palette[256];
 #if ST7796_480_320_EP0172
 static uint16_t shared_pal[NUM_SHARED_PALETTES][16];
 #else
 static uint16_t __scratch_x("shared_pal") shared_pal[NUM_SHARED_PALETTES][16]; // TODO I can't fit all this in scratch but it's probably going to affect performance
 #endif
+#if DOOM_EP0172_PICO2
+static int8_t requested_pal;
+#else
 static int8_t next_pal=-1;
+#endif
 
 semaphore_t render_frame_ready, display_frame_freed;
 semaphore_t core1_launch;
@@ -152,7 +175,12 @@ semaphore_t core1_launch;
 // blocking SPI calls from the renderer core.  Modern GCC call frames exceed
 // the SDK's 4 KiB scratch-X stack in this path, so use a larger main-SRAM
 // stack for core 1 on this target only.
+#if DOOM_EP0172_SCAN_SYNC
+// Keep this stack outside the 256 KiB range used by the zone allocator.
+static uint32_t ep0172_core1_stack[2048] __aligned(8) __attribute__((section(".panel_buffer")));
+#else
 static uint32_t ep0172_core1_stack[2048] __aligned(8);
+#endif
 #endif
 
 uint8_t *text_screen_data;
@@ -221,7 +249,11 @@ void I_SetPaletteNum(int doompalette)
     // Radiation suit, green shift.
     // #define RADIATIONPAL		13
 
+#if DOOM_EP0172_PICO2
+    __atomic_store_n(&requested_pal, doompalette, __ATOMIC_RELAXED);
+#else
     next_pal = doompalette;
+#endif
 }
 
 //
@@ -240,7 +272,6 @@ typedef void (*scanline_func)(uint16_t *dest, int scanline);
 static void scanline_func_none(uint16_t *dest, int scanline);
 static void scanline_func_double(uint16_t *dest, int scanline);
 static void scanline_func_single(uint16_t *dest, int scanline);
-static void scanline_func_wipe(uint16_t *dest, int scanline);
 
 uint8_t *wipe_yoffsets; // position of start of y in each column
 int16_t *wipe_yoffsets_raw;
@@ -291,8 +322,11 @@ static inline void palette_convert_scanline(uint16_t *dest, const uint8_t *src) 
             dest += SCREENWIDTH / 2;
 //            dest[-4] = (255-scanline) * 0x10001;
 #else
+#if DOOM_EP0172_HIRES
+#pragma GCC unroll 8
+#endif
     for (int i = 0; i < SCREENWIDTH; i++) {
-        uint16_t val = palette[*src++];;
+        uint16_t val = palette[*src++];
         *dest++ = val;
     }
 #endif
@@ -443,17 +477,23 @@ static void scanline_func_double(uint16_t *dest, int scanline) {
         // }
         palette_convert_scanline(dest, src);
     } else {
-        // we expect everything to be overdrawn by statusbar so we do nothing
+#if DOOM_EP0172_HIRES
+        memset(dest, 0, SCREENWIDTH * sizeof(*dest));
+#endif
     }
 }
 
 static void __not_in_flash_func(scanline_func_single)(uint16_t *dest, int scanline) {
     uint8_t *src;
+#if DOOM_EP0172_CANVAS
+    src = frame_buffer[0] + scanline * SCREENWIDTH;
+#else
     if (scanline < MAIN_VIEWHEIGHT) {
         src = frame_buffer[display_frame_index] + scanline * SCREENWIDTH;
     } else {
         src = frame_buffer[display_frame_index^1] + (scanline - 32) * SCREENWIDTH;
     }
+#endif
 #if !DEMO1_ONLY
     if (video_scroll) {
         for(int i=SCREENWIDTH-1;i>0;i--) {
@@ -465,6 +505,7 @@ static void __not_in_flash_func(scanline_func_single)(uint16_t *dest, int scanli
     palette_convert_scanline(dest, src);
 }
 
+#if !DOOM_EP0172_CANVAS
 static void scanline_func_wipe(uint16_t *dest, int scanline) {
     const uint8_t *src;
     if (scanline < MAIN_VIEWHEIGHT) {
@@ -497,6 +538,8 @@ static void scanline_func_wipe(uint16_t *dest, int scanline) {
         }
     }
 }
+
+#endif
 
 static inline uint draw_vpatch(uint16_t *dest, patch_t *patch, vpatchlist_t *vp, uint off) {
     int repeat = vp->entry.repeat;
@@ -640,7 +683,8 @@ static inline uint draw_vpatch(uint16_t *dest, patch_t *patch, vpatchlist_t *vp,
                         // we need to correct for the misalignment of data, because the XIP copy ignores the low 2 bits...
                         // the raw bitmap data is always misaligned by 3 (the size of the header in the case of stbar)
                         source += 3;
-                        for (; source < (const uint8_t *) dma_hw->ch[DMA_CHANNEL].al1_write_addr; source++) {
+                        for (; source < (const uint8_t *) data_cache + 3 + w / 2 &&
+                               source < (const uint8_t *) dma_hw->ch[DMA_CHANNEL].al1_write_addr; source++) {
                             uint32_t val = pal16[source[0] & 0xf];
                             val |= (pal16[source[0] >> 4]) << 16;
                             *d++ = val;
@@ -661,18 +705,18 @@ static inline uint draw_vpatch(uint16_t *dest, patch_t *patch, vpatchlist_t *vp,
                         channel_config_set_dreq(&c, DREQ_XIP_STREAM);
                         dma_channel_set_read_addr(DMA_CHANNEL, (void *) XIP_AUX_BASE, false);
                         dma_channel_set_config(DMA_CHANNEL, &c, false);
-                        cached_data = data + SCREENWIDTH / 2;
+                        cached_data = data + w / 2;
                         xip_ctrl_hw->stream_addr = (uintptr_t) cached_data;
                         xip_ctrl_hw->stream_ctr = 41;
                         __compiler_memory_barrier();
                         dma_channel_transfer_to_buffer_now(DMA_CHANNEL, data_cache, 41);
                     }
-                    for (; i < SCREENWIDTH / 2; i++) {
+                    for (; i < w / 2; i++) {
                         uint32_t val = pal16[data[i] & 0xf];
                         val |= (pal16[data[i] >> 4]) << 16;
                         *d++ = val;
                     }
-                    data += SCREENWIDTH / 2;
+                    data += w / 2;
                     break; // early break from switch
                 }
 #endif
@@ -740,7 +784,19 @@ void __noinline new_frame_init_overlays_palette_and_wipe() {
             vpatchlists->vpatch_next[i] = vpatchlists->vpatch_starters[overlays[i].entry.y];
             vpatchlists->vpatch_starters[overlays[i].entry.y] = i;
         }
+#if DOOM_EP0172_PICO2
+        // Snapshot both settings once. A gamma change must preserve any
+        // damage, bonus or radiation tint currently requested by the game.
+        static int8_t active_pal = -1, active_gamma = -1;
+        int next_pal = __atomic_load_n(&requested_pal, __ATOMIC_RELAXED);
+        int gamma = __atomic_load_n(&usegamma, __ATOMIC_RELAXED);
+        if (active_pal != next_pal || active_gamma != gamma) {
+            active_pal = next_pal;
+            active_gamma = gamma;
+            const uint8_t *curve = gamma ? gammatable[gamma - 1] : NULL;
+#else
         if (next_pal != -1) {
+#endif
             static const uint8_t *playpal;
             static bool calculate_palettes;
             if (!playpal) {
@@ -754,12 +810,16 @@ void __noinline new_frame_init_overlays_palette_and_wipe() {
                     int r = *doompalette++;
                     int g = *doompalette++;
                     int b = *doompalette++;
+#if DOOM_EP0172_PICO2
+                    palette[i] = ep0172_rgb565(r, g, b, curve);
+#else
                     if (usegamma) {
                         r = gammatable[usegamma-1][r];
                         g = gammatable[usegamma-1][g];
                         b = gammatable[usegamma-1][b];
                     }
-                    palette[i] = PICO_SCANVIDEO_PIXEL_FROM_RGB8(b, g, r); // BOB: don't ask I have no idea
+                    palette[i] = PICO_SCANVIDEO_PIXEL_FROM_RGB8(b, g, r);
+#endif
                 }
             } else {
                 int mul, r0, g0, b0;
@@ -781,10 +841,16 @@ void __noinline new_frame_init_overlays_palette_and_wipe() {
                     r += ((r0 - r) * mul) >> 16;
                     g += ((g0 - g) * mul) >> 16;
                     b += ((b0 - b) * mul) >> 16;
+#if DOOM_EP0172_PICO2
+                    palette[i] = ep0172_rgb565(r, g, b, curve);
+#else
                     palette[i] = PICO_SCANVIDEO_PIXEL_FROM_RGB8(b, g, r);
+#endif
                 }
             }
+#if !DOOM_EP0172_PICO2
             next_pal = -1;
+#endif
             assert(vpatch_type(stbar) == vp4_solid); // no transparent, no runs, 4 bpp
             for (int i = 0; i < NUM_SHARED_PALETTES; i++) {
                 patch_t *patch = resolve_vpatch_handle(vpatch_for_shared_palette[i]);
@@ -797,9 +863,9 @@ void __noinline new_frame_init_overlays_palette_and_wipe() {
         }
         if (display_video_type == VIDEO_TYPE_WIPE) {
 //            printf("WIPEMIN %d\n", wipe_min);
-            if (wipe_min <= 200) {
+            if (wipe_min <= SCREENHEIGHT) {
                 bool regular = display_overlay_index; // just happens to toggle every frame
-                int new_wipe_min = 200;
+                int new_wipe_min = SCREENHEIGHT;
                 for (int i = 0; i < SCREENWIDTH; i++) {
                     int v;
                     if (wipe_yoffsets_raw[i] < 0) {
@@ -809,8 +875,8 @@ void __noinline new_frame_init_overlays_palette_and_wipe() {
                         v = 0;
                     } else {
                         int dy = (wipe_yoffsets_raw[i] < 16) ? (1 + wipe_yoffsets_raw[i] + regular) / 2 : 4;
-                        if (wipe_yoffsets_raw[i] + dy > 200) {
-                            v = 200;
+                        if (wipe_yoffsets_raw[i] + dy > SCREENHEIGHT) {
+                            v = SCREENHEIGHT;
                         } else {
                             wipe_yoffsets_raw[i] += dy;
                             v = wipe_yoffsets_raw[i];
@@ -836,7 +902,9 @@ void __no_inline_not_in_flash_func(new_frame_stuff)() {
 #if !DEMO1_ONLY
     video_scroll = next_video_scroll; // todo does this waste too much space
 #endif
+#if !DOOM_EP0172_CANVAS
     sem_release(&display_frame_freed);
+#endif
     if (display_video_type != VIDEO_TYPE_SAVING) {
         // this stuff is large (so in flash) and not needed in save move
         new_frame_init_overlays_palette_and_wipe();
@@ -883,13 +951,38 @@ void handle_overlays(uint16_t *buffer, int scanline) {
 void fill_scanlines() {
     EP0172_VIDEO_STAGE(10);
     frame++;
+#if DOOM_EP0172_CANVAS
+    // Wait for core 0 to finish the HUD and menu before consuming the
+    // indexed canvas. DMA uses a separate snapshot or RGB565 image.
+    new_frame_stuff();
+#if DOOM_EP0172_STREAM
+    bool gameplay = display_video_type == VIDEO_TYPE_DOUBLE;
+    if (ep0172_transition) {
+        ep0172_transition = false;
+        ep0172_stream_melt(frame_buffer[0], palette, gameplay, frame);
+    }
+    uint8_t *snapshot = ep0172_stream_begin();
+    memcpy(snapshot, frame_buffer[0], SCREENWIDTH * (gameplay ? MAIN_VIEWHEIGHT : SCREENHEIGHT));
+    if (gameplay) memset(snapshot + MAIN_VIEWHEIGHT * SCREENWIDTH, 0, (SCREENHEIGHT - MAIN_VIEWHEIGHT) * SCREENWIDTH);
+    if (display_video_type >= FIRST_VIDEO_TYPE_WITH_OVERLAYS)
+        V_DrawPatchListTo(vpatchlists->overlays[display_overlay_index], snapshot);
+    ep0172_stream_launch(palette, gameplay, frame);
+    sem_release(&display_frame_freed);
+#else
+    if (ep0172_transition) {
+        ep0172_transition = false;
+        ep0172_melt(frame_buffer[0], palette, frame);
+    }
+#endif
+#else
     // this shouldn't be here, but it's required for some reason
     if (display_video_type != VIDEO_TYPE_SAVING && frame > 1) {
         // this stuff is large (so in flash) and not needed in save move
         new_frame_init_overlays_palette_and_wipe();
     }
+#endif
 
-
+#if !DOOM_EP0172_STREAM
 #if USE_INTERP
     need_save = interp_in_use;
     interp_updated = 0;
@@ -900,9 +993,19 @@ void fill_scanlines() {
     static uint16_t buffer[SCREENWIDTH];
     I_handleFrameStart(frame);
 
-    const uint8_t end_scanline = SUPPORT_OVERLAYS ? SCREENHEIGHT : MAIN_VIEWHEIGHT;
+    const int end_scanline = SUPPORT_OVERLAYS ? SCREENHEIGHT : MAIN_VIEWHEIGHT;
 
-    for (int scanline = 0; scanline < end_scanline; scanline++){
+    unsigned first_line = 0;
+#if DOOM_EP0172_CANVAS
+    if (display_video_type == VIDEO_TYPE_DOUBLE) {
+        // Stop at the first overlay. A complete group cannot straddle the HUD.
+        while (first_line < MAIN_VIEWHEIGHT && !vpatchlists->vpatch_starters[first_line])
+            ++first_line;
+        first_line -= first_line % 3;
+        ep0172_stage_scene(frame_buffer[0], palette, first_line);
+    }
+#endif
+    for (int scanline = first_line; scanline < end_scanline; scanline++){
         DEBUG_PINS_SET(scanline_copy, 1);
         switch(display_video_type) {
             case VIDEO_TYPE_NONE :
@@ -914,9 +1017,11 @@ void fill_scanlines() {
             case VIDEO_TYPE_DOUBLE :
                 scanline_func_double(buffer,scanline);
                 break;
+#if !DOOM_EP0172_CANVAS
             case VIDEO_TYPE_WIPE :
                 scanline_func_wipe(buffer, scanline);
                 break;
+#endif
 #if SUPPORT_TEXT
             case VIDEO_TYPE_TEXT :
                 render_text_mode_scanline(buffer, scanline);
@@ -929,6 +1034,32 @@ void fill_scanlines() {
         if (display_video_type >= FIRST_VIDEO_TYPE_WITH_OVERLAYS && SUPPORT_OVERLAYS) {
             handle_overlays(buffer, scanline);
         }
+#if DOOM_EP0172_HIRES
+        if (display_video_type == VIDEO_TYPE_DOUBLE && scanline >= MAIN_VIEWHEIGHT) {
+            // Expand outwards from the centred 320-pixel status bar in place.
+#if DOOM_EP0172_CANVAS
+            for (int group = 0; group < 32; ++group) {
+                for (int i = 0; i < 6; ++i) {
+                    int dst = group * 6 + i;
+                    int src = 32 + group * 5 + i - (i >= 3);
+                    buffer[dst] = buffer[src];
+                    buffer[SCREENWIDTH - 1 - dst] = buffer[SCREENWIDTH - 1 - src];
+                }
+            }
+#else
+            // Each ten input pixels produce eleven. Mirror the two halves
+            // so that the extra pixel is always on the inside of a tie.
+            for (int group = 0; group < 16; ++group) {
+                for (int i = 0; i < 11; ++i) {
+                    int dst = group * 11 + i;
+                    int src = 16 + group * 10 + i - (i >= 6);
+                    buffer[dst] = buffer[src];
+                    buffer[SCREENWIDTH - 1 - dst] = buffer[SCREENWIDTH - 1 - src];
+                }
+            }
+#endif
+        }
+#endif
         I_handleScanline(buffer, scanline);
 
         DEBUG_PINS_CLR(scanline_copy, 1);
@@ -941,7 +1072,11 @@ void fill_scanlines() {
     watchdog_update();
 #endif
     EP0172_VIDEO_STAGE(11);
+#if DOOM_EP0172_CANVAS
+    sem_release(&display_frame_freed);
+#else
     new_frame_stuff();
+#endif
     EP0172_VIDEO_STAGE(12);
 #if USE_INTERP
     if (interp_updated && need_save) {
@@ -949,11 +1084,15 @@ void fill_scanlines() {
         interp_restore_static(interp1, &interp1_save);
     }
 #endif
+#endif
 }
 #pragma GCC pop_options
 
 //static semaphore_t init_sem;
 static void core1() {
+#if DOOM_EP0172_PICO2
+    multicore_lockout_victim_init();
+#endif
     sem_release(&core1_launch);
     while (true) {
         pd_core1_loop();

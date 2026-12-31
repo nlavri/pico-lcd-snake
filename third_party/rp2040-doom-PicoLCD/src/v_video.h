@@ -27,6 +27,7 @@
 
 // Needed because we are refering to patches.
 #include "v_patch.h"
+#include "i_video.h"
 
 //
 // VIDEO
@@ -67,7 +68,7 @@ typedef struct {
     vpatchlist_t overlays[2][VPATCHLIST_COUNT_OVERLAY];
     uint16_t vpatch_doff[VPATCHLIST_COUNT_OVERLAY]; // where we are in the data
     // heads for each row of ordered (display order) patchlist indexes that start on that row
-    uint8_t vpatch_starters[200]; // screenheight
+    uint8_t vpatch_starters[SCREENHEIGHT]; // screenheight
     uint8_t vpatch_next[VPATCHLIST_COUNT_OVERLAY];
 } vpatchlists_t;
 static_assert(sizeof(vpatchlists_t) < 0xc00, "");
@@ -84,7 +85,8 @@ extern pre_wipe_state_t pre_wipe_state;
 void V_BeginPatchList(vpatchlist_t *patchlist);
 void V_EndPatchList(void);
 void V_DrawPatchList(const vpatchlist_t *patchlist);
-extern uint8_t vpatch_clip_top, vpatch_clip_bottom;
+void V_DrawPatchListTo(const vpatchlist_t *patchlist, uint8_t *target);
+extern uint16_t vpatch_clip_top, vpatch_clip_bottom;
 #endif
 void V_DrawPatch(int x, int y, vpatch_handle_large_t patch);
 void V_DrawPatchN(int x, int y, vpatch_handle_large_t patch, int repeat);

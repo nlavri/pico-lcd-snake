@@ -27,6 +27,10 @@
 #else
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
+#if DOOM_EP0172_SYNC_STATS
+#include "hardware/watchdog.h"
+#include "pico/bootrom.h"
+#endif
 #include "hardware/gpio.h"
 #if DOOM_EP0172_EARLY_SCREEN
 #include "hardware/structs/watchdog.h"
@@ -66,6 +70,11 @@ bi_decl(bi_3pins_with_names(PICO_AUDIO_I2S_DATA_PIN, "I2S DIN", PICO_AUDIO_I2S_C
 
 int main(int argc, char **argv)
 {
+#if DOOM_EP0172_SYNC_STATS
+    // Let a failed USB timing experiment recover without an SWD probe.
+    if (watchdog_enable_caused_reboot()) reset_usb_boot(0, 0);
+    watchdog_enable(7000, true);
+#endif
     // save arguments
 #if !NO_USE_ARGS
     myargc = argc;

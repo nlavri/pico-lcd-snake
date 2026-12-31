@@ -1,0 +1,12 @@
+/* Short pointers require the whole game zone below the 256 KiB boundary.
+   Allow for the selected DMA surface, column workspace and display stack
+   below the 256 KiB boundary when they exceed the upper bank. */
+SECTIONS
+{
+    __doom_zone_end = 0x20040000 - (DEFINED(ep0172_reserve_kib) ? ep0172_reserve_kib * 1024 : 0);
+    .panel_buffer __doom_zone_end (NOLOAD) : {
+        *(.panel_buffer)
+    } > RAM
+    ASSERT(__end__ < __doom_zone_end, "Doom zone exhausted")
+    ASSERT(__flash_binary_end <= 0x10041000, "Firmware overlaps the WHX image")
+}

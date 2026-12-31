@@ -36,8 +36,9 @@
 boolean M_Responder (event_t *ev);
 
 
-// Called by main loop,
-// only used for menu (skull cursor) animation.
+#if DOOM_EP0172_PICO2
+void M_FlushDisplaySettings(void);
+#endif
 void M_Ticker (void);
 
 // Called by main loop,

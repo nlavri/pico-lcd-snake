@@ -22,8 +22,17 @@ extern volatile uint8_t interp_in_use;
 void pd_init();
 void pd_core1_loop();
 void pd_begin_frame();
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_NATIVE
+void pd_test_weapons(void);
+bool pd_weapon_test_active(void);
+#endif
 void pd_add_column(pd_column_type type);
-void pd_add_masked_columns(uint8_t *ys, int seg_count);
+#if EP_RENDER_WIDTH >= 480
+typedef uint16_t pd_post_t;
+#else
+typedef uint8_t pd_post_t;
+#endif
+void pd_add_masked_columns(pd_post_t *ys, int seg_count);
 void pd_add_plane_column(int x, int yl, int yh, fixed_t scale, int floor, int fd_num);
 void pd_end_frame(int wipe_start);
 uint8_t *pd_get_work_area(uint32_t *size);

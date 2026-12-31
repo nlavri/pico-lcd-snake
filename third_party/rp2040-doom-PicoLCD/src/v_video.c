@@ -77,7 +77,7 @@ byte *xlatab = NULL;
 // The screen buffer that the v_video.c code draws to.
 
 static pixel_t *dest_screen = NULL;
-uint8_t vpatch_clip_top, vpatch_clip_bottom = SCREENHEIGHT;
+uint16_t vpatch_clip_top, vpatch_clip_bottom = SCREENHEIGHT;
 
 #if USE_WHD
 vpatchlist_t *vpatchlist;
@@ -180,6 +180,10 @@ void V_EndPatchList(void) {
 #endif
 
 void V_DrawPatchList(const vpatchlist_t *patchlist) {
+    V_DrawPatchListTo(patchlist, dest_screen);
+}
+
+void V_DrawPatchListTo(const vpatchlist_t *patchlist, uint8_t *target) {
     if (!shared_palette8[0]) {
         for (int i = 0; i < NUM_SHARED_PALETTES; i++) {
             patch_t *patch = resolve_vpatch_handle(vpatch_for_shared_palette[i]);
@@ -190,7 +194,7 @@ void V_DrawPatchList(const vpatchlist_t *patchlist) {
         }
     }
     for (int l = 1; l < patchlist[0].header.size; l++) {
-        uint8_t *orig = dest_screen + (patchlist[l].entry.y) * SCREENWIDTH + patchlist[l].entry.x;
+        uint8_t *orig = target + (patchlist[l].entry.y) * SCREENWIDTH + patchlist[l].entry.x;
         const patch_t *patch = resolve_vpatch_handle(patchlist[l].entry.patch_handle);
         const uint8_t *pal;
         if (!vpatch_has_shared_palette(patch)) {
@@ -204,7 +208,7 @@ void V_DrawPatchList(const vpatchlist_t *patchlist) {
         int h0 = vpatch_height(patch);
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-        int skip_top;
+        int skip_top = 0;
 #pragma GCC diagnostic pop
         int type = vpatch_type(patch);
         if (patchlist[l].entry.y + h0 > vpatch_clip_bottom) {
@@ -457,7 +461,7 @@ void V_DrawPatchN(int x, int y, vpatch_handle_large_t patch_handle, int repeat) 
         } while (repeat--);
 #else
     assert(vpatchlist);
-    if (vpatchlist[0].header.size <= vpatchlist[0].header.max) {
+    if (vpatchlist[0].header.size < vpatchlist[0].header.max) {
         vpatchlist[vpatchlist[0].header.size].entry.patch_handle = patch_handle;
         vpatchlist[vpatchlist[0].header.size].entry.x = x;
         vpatchlist[vpatchlist[0].header.size].entry.y = y;

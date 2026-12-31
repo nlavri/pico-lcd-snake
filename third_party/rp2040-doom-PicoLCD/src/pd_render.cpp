@@ -123,6 +123,9 @@ static uint8_t flat_decoder_tmp[WHD_FLAT_DECODER_MAX_SIZE];
 static_assert(__builtin_popcount(PATCH_DECODER_HASH_SIZE)==1, "");
 static int16_t patch_hash_offsets[PATCH_DECODER_HASH_SIZE];
 #define PATCH_DECODER_CIRCULAR_BUFFER_SIZE (2048-256)
+#if DOOM_EP0172_STREAM
+__attribute__((section(".panel_buffer")))
+#endif
 static uint16_t patch_decoder_circular_buf[PATCH_DECODER_CIRCULAR_BUFFER_SIZE];
 static uint16_t patch_decoder_circular_buf_write_pos;
 static uint16_t patch_decoder_circular_buf_write_limit;
@@ -133,7 +136,7 @@ static uint16_t patch_decoder_tmp_table_patch_numbers[WHD_MAX_COL_UNIQUE_PATCHES
 // in case we max out columns during regular rendering, we will be left with gaps in the screen
 // so we keep a bit set for each 4 columns (no harm in clearing columns a word wide)
 static uint32_t not_fully_covered_cols[(SCREENWIDTH/4 + 31)/32];
-static uint8_t not_fully_covered_yl, not_fully_covered_yh;
+static pd_post_t not_fully_covered_yl, not_fully_covered_yh;
 static int16_t fd_heads[MAX_FRAME_DRAWABLES]; // frame drawable linked lists
 vpatchlists_t *vpatchlists;
 int16_t visplane_heads[MAXVISPLANES];
@@ -184,7 +187,14 @@ int pd_frame;
 int pd_flag;
 fixed_t pd_scale;
 
+#if DOOM_EP0172_CANVAS
+extern uint8_t __aligned(4) frame_buffer[1][SCREENWIDTH * SCREENHEIGHT];
+#else
 extern uint8_t __aligned(4) frame_buffer[2][SCREENWIDTH * MAIN_VIEWHEIGHT];
+#endif
+#if DOOM_EP0172_STREAM
+__attribute__((section(".panel_buffer")))
+#endif
 static uint8_t __aligned(4) visplane_bit[(SCREENWIDTH / 8) * MAIN_VIEWHEIGHT]; // this is also used for patch decoding in core1 (since flats are done by then)
 static int8_t flatnum_first[256];
 
@@ -199,7 +209,13 @@ static_assert(USE_ROWAD, ""); // don't want things moving!
 #define SHOW_COSTLY_DATA_STATS 0
 
 // we always want to collapse range of iscale and dda
+#if DOOM_EP0172_HIRES
+#include "pico/ep0172/weapon_scale.h"
+#include "pico/ep0172/flat_filter.h"
+#define SHIFT EP0172_TEXTURE_SHIFT
+#else
 #define SHIFT 7
+#endif
 #define DOWN_SHIFT(x) ((x) >> SHIFT) // only used for texturemid
 #define MINI (-512*65536)
 #define MAXI (512*65536-1 - (1 << SHIFT))
@@ -247,6 +263,16 @@ struct pd_column {
     pd_column_type type;
 #endif
     int16_t next;
+#if EP_RENDER_WIDTH >= 480
+    // Keep 12-byte columns and two 6-byte spans per retired column.
+    // The DDA is already limited to 20 bits by DDA_MAX.
+    uint32_t yl: 9;
+    uint32_t colormap_index: 5;
+    uint32_t : 2;
+    uint32_t yh: 9;
+    uint32_t scale: 20;
+    uint32_t col_hi: 3;
+#else
     uint8_t yl;
     uint8_t yh;
 
@@ -254,6 +280,7 @@ struct pd_column {
     uint8_t colormap_index: 5;
 
     uint8_t col_hi: 3;
+#endif
     uint32_t col_lo: 5;
 
     int32_t texturemid: 19; // 0x7ffff for flat
@@ -271,15 +298,18 @@ struct pd_column {
 
 struct __packed __aligned(2) flat_run {
     int16_t next;
-    uint32_t x_start: 12;
-    uint32_t x_end: 12;
-    uint32_t y: 8;
+    uint32_t x_start: 11;
+    uint32_t x_end: 11;
+    uint32_t y: 10;
 };
 
 static_assert(sizeof(flat_run) == 6, "");
 static_assert(sizeof(pd_column) == 12, "");
 static_assert(sizeof(pd_column) == sizeof(flat_run) * 2, ""); // we pack two into the space of the other
 
+#if DOOM_EP0172_STREAM
+__attribute__((section(".panel_buffer")))
+#endif
 static __aligned(4) int16_t column_heads[SCREENWIDTH * 2];
 #define fuzzy_column_heads (&column_heads[SCREENWIDTH])
 
@@ -301,7 +331,7 @@ static bool column_is_psprite(const pd_column &c) {
 }
 
 static bool column_is_nil(const pd_column &c) {
-    return c.yl > c.yh || c.yh == 255;
+    return c.yl > c.yh || c.yh >= MAIN_VIEWHEIGHT;
 }
 
 const char *type_name(pd_column column) {
@@ -334,7 +364,16 @@ const char *type_name(pd_column column) {
 #endif
 }
 
+#if DOOM_EP0172_NATIVE
+#define RENDER_COL_MAX 4384
+#elif DOOM_EP0172_STREAM
+#define RENDER_COL_MAX 3920
+#else
 #define RENDER_COL_MAX 3600
+#endif
+#if DOOM_EP0172_HIRES
+__attribute__((section(".panel_buffer")))
+#endif
 static uint8_t __aligned(4) list_buffer[RENDER_COL_MAX * sizeof(pd_column) + 64*64]; // extra 64*64 is for one flat
 static uint8_t *last_list_buffer_limit = list_buffer + sizeof(list_buffer);
 //static_assert(text_font_cpy > list_buffer, "");
@@ -343,6 +382,13 @@ static uint8_t cached_flat_picnum[MAX_CACHED_FLATS];
 static uint8_t cached_flat_slots;
 static uint8_t *cached_flat0;
 static int16_t render_col_count;
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_HIRES
+static unsigned peak_columns, missing_pixels, black_run, split_count;
+#endif
+#if DOOM_EP0172_STREAM
+static int range_begin, range_end;
+static bool range_full, more_ranges;
+#endif
 #define render_cols ((pd_column *)list_buffer)
 #define flat_runs ((flat_run *)list_buffer)
 static int16_t render_col_free;
@@ -350,6 +396,9 @@ static int16_t render_col_free;
 static int16_t alloc_pd_column(int x) {
     if (render_col_free < 0) {
         if (render_col_count == RENDER_COL_MAX) {
+#if DOOM_EP0172_STREAM
+            range_full = true;
+#endif
             assert(x>=0 && x<SCREENWIDTH);
             not_fully_covered_cols[x/(4*32)] |= 1u << ((x/4)&31);
             return -1;
@@ -775,7 +824,28 @@ static void push_down_x(int x, int new_index) {
 #endif
 }
 
+static void clear_column_lists() {
+    reset_framedrawables();
+    memset(column_heads, -1, sizeof(column_heads));
+    memset(visplane_bit, 0, sizeof(visplane_bit));
+    memset(not_fully_covered_cols, 0, sizeof(not_fully_covered_cols));
+    not_fully_covered_yl = 0;
+    not_fully_covered_yh = MAIN_VIEWHEIGHT - 1;
+    render_col_count = 0;
+    render_col_free = -1;
+#if DOOM_EP0172_STREAM
+    range_full = false;
+#endif
+}
+
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_NATIVE
+static void begin_weapon_test_frame();
+#endif
+
 void pd_begin_frame() {
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_NATIVE
+    begin_weapon_test_frame();
+#endif
     // st7789_fill(0xffff);
     DEBUG_PINS_SET(start_end, 1);
     if (gamestate == GS_LEVEL) {
@@ -787,7 +857,11 @@ void pd_begin_frame() {
 #endif
     sem_release(&core1_wake);
 
-    reset_framedrawables();
+#if DOOM_EP0172_STREAM
+    range_begin = 0;
+    range_end = SCREENWIDTH;
+#endif
+    clear_column_lists();
 #if !PICO_ON_DEVICE
     textures.clear();
     patches.clear();
@@ -795,21 +869,13 @@ void pd_begin_frame() {
 #if DUMP_SORTING
     if (0) printf("BEGIN FRAME\n");
 #endif
-    // new
-    memset(column_heads, -1, sizeof(column_heads));
-    memset(visplane_bit, 0, sizeof(visplane_bit)); // todo could do this with dma
-    for(uint i=0;i<count_of(not_fully_covered_cols);i++) not_fully_covered_cols[i] = 0; // only 3 of these so loop
-    not_fully_covered_yl = 0;
-    not_fully_covered_yh = MAIN_VIEWHEIGHT - 1;
-    render_col_count = 0;
-    render_col_free = -1;
     pd_frame++;
     DEBUG_PINS_CLR(start_end, 1);
     // sleep_ms(100);
     // st7789_fill(0x0000);
 }
 
-static void interp_init() {
+static void interp_init(unsigned level = 0) {
 #if USE_INTERP
     interp_config c = interp_default_config();
 //        interp_config_set_add_raw(&c, true);
@@ -819,14 +885,16 @@ static void interp_init() {
 
     c = interp_default_config();
     interp_config_set_add_raw(&c, true);
-    interp_config_set_shift(&c, 4);
-    interp_config_set_mask(&c, 6, 11);
+    // Packed U,V each have six integer bits. Drop one bit from each
+    // coordinate per mip level, keeping the DDA and pixel loop unchanged.
+    interp_config_set_shift(&c, 4 + 2 * level);
+    interp_config_set_mask(&c, 6 - level, 11 - 2 * level);
     interp_set_config(span_interp, 0, &c);
 
     c = interp_default_config();
     interp_config_set_cross_input(&c, true);
-    interp_config_set_shift(&c, 26);
-    interp_config_set_mask(&c, 0, 5);
+    interp_config_set_shift(&c, 26 + level);
+    interp_config_set_mask(&c, 0, 5 - level);
     interp_set_config(span_interp, 1, &c);
 #endif
 }
@@ -859,6 +927,9 @@ void pd_add_span() {
 #define FORCE_ISCALE 1
 
 void pd_add_column(pd_column_type type) {
+#if DOOM_EP0172_STREAM
+    if (dc_x < range_begin || dc_x >= range_end || range_full) return;
+#endif
     // --- VALIDATION AND CLAMPING
     int count = dc_yh - dc_yl;
     if (count < 0)
@@ -965,7 +1036,10 @@ void pd_add_column(pd_column_type type) {
 #endif
 }
 
-void pd_add_masked_columns(uint8_t *ys, int seg_count) {
+void pd_add_masked_columns(pd_post_t *ys, int seg_count) {
+#if DOOM_EP0172_STREAM
+    if (dc_x < range_begin || dc_x >= range_end || range_full) return;
+#endif
     // --- VALIDATION AND CLAMPING
     fixed_t iscale;
 #if FORCE_ISCALE
@@ -1101,12 +1175,16 @@ static int lightlevel(int visplane) {
 }
 
 void pd_add_plane_column(int x, int yl, int yh, fixed_t scale, int floor, int fd_num) {
+#if DOOM_EP0172_STREAM
+    if (x < range_begin || x >= range_end || range_full) return;
+#endif
+    if (yh < yl) return;
     int rc_index = alloc_pd_column(x);
     if (rc_index < 0) return;
     int iscale = hw_divider_u32_quotient_inlined(0xffffffff, pd_scale);
-    if (yh < yl) {
-        return;
-    }
+#if EP_RENDER_WIDTH >= 480
+    if ((unsigned)iscale > DDA_MAX) iscale = DDA_MAX;
+#endif
     render_cols[rc_index].yl = yl;
     render_cols[rc_index].yh = yh;
     assert(render_cols[rc_index].yl >= 0 && render_cols[rc_index].yl < MAIN_VIEWHEIGHT && render_cols[rc_index].yh >= 0 && render_cols[rc_index].yh < MAIN_VIEWHEIGHT);
@@ -1274,6 +1352,50 @@ static uint8_t *decode_flat_to_slot(int cache_slot, int picnum) {
     return flat_data;
 }
 
+#if DOOM_EP0172_HIRES
+// Only the flat renderer uses these slots. The decoded 64x64 cache shares
+// storage with wall columns, so its slot numbers cannot identify a mip.
+static const uint8_t *base_palette;
+static const ep0172_flat_mips_t *flat_mips(int picnum, const uint8_t *src)
+{
+    struct entry_t {
+        ep0172_flat_mips_t data;
+        unsigned stamp;
+        int key;
+    };
+#if DOOM_EP0172_STREAM
+    static entry_t entries[4] __attribute__((section(".panel_buffer")));
+#else
+    static entry_t entries[4];
+#endif
+    static bool initialized;
+    const unsigned now = (unsigned)pd_frame;
+    // The upper-bank section is NOLOAD, so initialize tags explicitly.
+    if (!initialized) {
+        for (auto &entry : entries) entry.stamp = 0;
+        initialized = true;
+    }
+    entry_t *slot = entries;
+    for (auto &entry : entries) {
+        if (entry.stamp && entry.key == picnum) {
+            entry.stamp = now;
+            return &entry.data;
+        }
+        if (entry.stamp < slot->stamp) slot = &entry;
+    }
+    // Pin each surface for the rest of the frame, including any extra
+    // passes. A fifth surface uses the original texture without evicting it.
+    if (slot->stamp == now) return nullptr;
+    ep0172_filter_flat(&slot->data, src, base_palette);
+    slot->key = picnum;
+    slot->stamp = now;
+    return &slot->data;
+}
+#if DOOM_EP0172_USB_TEST
+static unsigned filtered_pixels[3], flat_time, flat_max;
+#endif
+#endif
+
 static void flush_visplanes(int8_t *flatnum_next, int numvisplanes) {
 //    printf("FRAME %d %d\n", pd_frame, numvisplanes);
     angle_t angle = (viewangle + x_to_viewangle(0)) >> ANGLETOFINESHIFT;
@@ -1330,6 +1452,12 @@ static void flush_visplanes(int8_t *flatnum_next, int numvisplanes) {
 #endif
                 DEBUG_PINS_SET(render_flat, 2);
                 DEBUG_PINS_SET(render_thing, 2);
+#if DOOM_EP0172_HIRES
+                const bool filter = __atomic_load_n(&ep0172_filter, __ATOMIC_RELAXED);
+                const ep0172_flat_mips_t *mips = nullptr;
+                unsigned active_level = 0;
+                bool tried_mips = false;
+#endif
                 int8_t vp = flatnum_first[picnum];
                 flatnum_first[picnum] = -1;
 #if USE_INTERP
@@ -1358,6 +1486,20 @@ static void flush_visplanes(int8_t *flatnum_next, int numvisplanes) {
                             // abs rel height?
                             // todo get rid of yslope?
                             fixed_t distance = FastFixedMul(rel_height, yslope[flat_runs[fr].y]);
+#if DOOM_EP0172_HIRES
+                            unsigned level = filter ? ep0172_flat_level(distance, SCREENWIDTH / 2) : 0;
+                            if (level != active_level) {
+                                if (level && !tried_mips) {
+                                    mips = flat_mips(picnum, flat_data);
+                                    tried_mips = true;
+                                }
+                                if (!mips) level = 0;
+                                interp_init(level);
+                                span_interp->base[2] = (uintptr_t)(level == 0 ? flat_data :
+                                    level == 1 ? mips->half : mips->quarter);
+                                active_level = level;
+                            }
+#endif
                             xstep = FastFixedMul(distance, basexscale);
                             ystep = FastFixedMul(distance, baseyscale);
                             // mved into viewcosangle/sinangle
@@ -1384,6 +1526,14 @@ static void flush_visplanes(int8_t *flatnum_next, int numvisplanes) {
                                 // NOTE: we assume we have no IRQs on this core using the divider
                                 fixed_t scale = hw_divider_s32_quotient_inlined((SCREENWIDTH / 4), (index + 1));
                                 //fixed_t scale = (SCREENWIDTH / 4) / (index + 1);
+#if DOOM_EP0172_HIRES
+                                // Use the fractional distance instead of stepping every
+                                // 16 world units. Preserve the original near-plane bias.
+                                if (filter) {
+                                    unsigned depth = ((unsigned)distance >> 12) + 128;
+                                    scale = ((SCREENWIDTH / 4) * 256u + depth / 2) / depth;
+                                }
+#endif
                                 int level = startmap - scale;
 
                                 if (level < 0)
@@ -1426,6 +1576,9 @@ static void flush_visplanes(int8_t *flatnum_next, int numvisplanes) {
                         //            printf("partial\n");
                         uint8_t *p = render_frame_buffer + flat_runs[fr].y * SCREENWIDTH + flat_runs[fr].x_start;
                         uint8_t *p_end = p + flat_runs[fr].x_end - flat_runs[fr].x_start;
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_HIRES
+                        filtered_pixels[active_level] += p_end - p;
+#endif
                         while (p < p_end) {
 #if USE_INTERP
                             const uint8_t *texel = (const uint8_t *) span_interp->pop[2];
@@ -1453,10 +1606,7 @@ static void flush_visplanes(int8_t *flatnum_next, int numvisplanes) {
     }
 }
 
-static void draw_visplanes(int16_t fr_list) {
-    if (!lastvisplane) return;
-    int numvisplanes = lastvisplane - visplanes;
-
+static void reset_plane_groups(int numvisplanes) {
     memset(visplane_heads, -1, numvisplanes * sizeof(visplane_heads[0]));
     memset(flatnum_first, -1, sizeof(flatnum_first));
     memset(flatnum_next, -1,  numvisplanes * sizeof(flatnum_next[0]));
@@ -1466,6 +1616,12 @@ static void draw_visplanes(int16_t fr_list) {
         flatnum_next[i] = flatnum_first[picnum];
         flatnum_first[picnum] = (int8_t) i;
     }
+}
+
+static void draw_visplanes(int16_t fr_list) {
+    if (!lastvisplane || fr_list < 0) return;
+    int numvisplanes = lastvisplane - visplanes;
+    reset_plane_groups(numvisplanes);
 #if USE_INTERP
     // - visplanes -
 // todo only necessary on audio core
@@ -1518,7 +1674,7 @@ static void draw_visplanes(int16_t fr_list) {
             if (bit == 8) {
                 vp++;
                 bit = 0;
-                if (*vp == 255 && *p == plane_num) {
+                if (vp < vp_end && *vp == 255 && *p == plane_num) {
                     uint fourx = plane_num * 0x1010101;
                     assert(!(((uintptr_t) p) & 0x3));
                     while (vp < vp_end && *vp == 255 && ((uint32_t *) p)[0] == fourx && ((uint32_t *) p)[1] == fourx) {
@@ -1539,9 +1695,19 @@ static void draw_visplanes(int16_t fr_list) {
             }
             if (fr_pos == -1) {
                 flush_visplanes(flatnum_next, numvisplanes);
-                memset(visplane_heads, -1, MAXVISPLANES * 2);
-                fr_pos = fr_list;
-                break;
+                // Flushing consumes the texture groups and replaces free-list
+                // links with span chains. Reclaim those exact entries before
+                // continuing with the current span, even in a narrow range.
+                for (int plane = 0; plane < numvisplanes; ++plane) {
+                    for (int16_t i = visplane_heads[plane]; i != -1;) {
+                        int16_t next = flat_runs[i].next;
+                        flat_runs[i].next = fr_pos;
+                        fr_pos = i;
+                        i = next;
+                    }
+                }
+                fr_list = fr_pos;
+                reset_plane_groups(numvisplanes);
             }
             auto &fr = flat_runs[fr_pos];
             fr.x_start = x_start;
@@ -1558,7 +1724,7 @@ static void draw_visplanes(int16_t fr_list) {
     }
 }
 
-static inline void col_render(uint8_t *dest, uint count, const uint8_t *source, fixed_t frac, fixed_t fracstep, const lighttable_t* colormap) {
+static inline void col_render(uint8_t *dest, uint count, const uint8_t *source, fixed_t frac, fixed_t fracstep, const lighttable_t* colormap, unsigned row_mask = 127u) {
 #if 0 && PICO_ON_DEVICE
     col_interp->accum[0] = xs->col.frac;
     col_interp->base[0] = xs->col.fracstep;
@@ -1601,12 +1767,34 @@ static inline void col_render(uint8_t *dest, uint count, const uint8_t *source, 
     xs->col.frac = col_interp->accum[0];
 #else
     do {
-        *dest = colormap[source[(frac >> FRACBITS) & 127]];
+        *dest = colormap[source[(frac >> FRACBITS) & row_mask]];
         dest += SCREENWIDTH;
         frac += fracstep;
     } while (count--);
 #endif
 }
+
+#if DOOM_EP0172_HIRES
+// Filter only minified opaque wall columns. Never sample beyond the decoded
+// prefix or through a masked sprite gap. Reuse the normal lighting table.
+static void draw_wall_column(uint8_t *dest, unsigned count, const uint8_t *pixels,
+                             uint32_t frac, uint32_t step, const lighttable_t *map,
+                             unsigned limit, unsigned row_mask)
+{
+    if (step < 98304u || !limit || !__atomic_load_n(&ep0172_filter, __ATOMIC_RELAXED)) {
+        col_render(dest, count, pixels, frac, step, map, row_mask);
+        return;
+    }
+    do {
+        unsigned y = (frac >> FRACBITS) & 127;
+        uint8_t sample = pixels[y];
+        if (y < limit) sample = ep0172_wall_pair(base_palette, sample, pixels[y + 1]);
+        *dest = map[sample];
+        dest += SCREENWIDTH;
+        frac += step;
+    } while (count--);
+}
+#endif
 
 struct patch_hash_entry_header {
     uint16_t patch_num;
@@ -1812,6 +2000,23 @@ const uint8_t *get_patch_decoder_table(uint patch_num, const uint16_t *decoder, 
     return patch_decoder_tmp + pos * 256;
 }
 
+// Keep the zero scale marker through sorting. Both the decoder and
+// sampler need the weapon step, but only repeating textures wrap at 128.
+static inline fixed_t patch_column_step(const pd_column &c) {
+#if DOOM_EP0172_HIRES
+    if (column_is_psprite(c)) return pspriteiscale;
+#endif
+    return c.scale ? DDA_UP_SHIFT(c.scale) : FRACUNIT;
+}
+
+static inline unsigned patch_row_mask(const pd_column &c) {
+#if DOOM_EP0172_HIRES
+    return ep0172_patch_row_mask(column_is_psprite(c));
+#else
+    return 127u;
+#endif
+}
+
 static void draw_patch_columns(int patch_num, int patch_head, int16_t *col_heads, uint8_t *col_height, int translated) {
     // fix up the sky scale (we had to preserve the original scale for column clipping/sorting)
     //  note: we do this as a rare edge case here, rather than checking in loops
@@ -1825,6 +2030,10 @@ static void draw_patch_columns(int patch_num, int patch_head, int16_t *col_heads
     patch_decode_info pdi;
     get_patch_decoder(patch_num, &pdi);
     assert(pdi.w <= WHD_PATCH_MAX_WIDTH);
+#if DOOM_EP0172_HIRES
+    const bool wall = patch_fully_opaque(pdi.patch) && patch_num != skytexture_patch
+                      && (patch_num < firstspritelump || patch_num > lastspritelump);
+#endif
     // moved these to the caller because not enough stack on core 1, core 0 can use a fixed 256 size since it seems to have enough stack (it isn't calling audio from here)
 //    int16_t col_heads[pdi.w];
 //    uint8_t col_height[pdi.w];
@@ -1845,8 +2054,7 @@ static void draw_patch_columns(int patch_num, int patch_head, int16_t *col_heads
         // we can see the last pixel we've used, which means, as a bonus, we won't decode all of a column when we only
         // use the top
         fixed_t texturemid = UP_SHIFT(c.texturemid);
-        fixed_t fracstep = DDA_UP_SHIFT(c.scale);
-        if (!fracstep) fracstep = 0x10000;
+        fixed_t fracstep = patch_column_step(c);
         fixed_t start = (texturemid + (c.yl - centery) * fracstep) >> FRACBITS;
         fixed_t end = (texturemid + (c.yh - centery) * fracstep) >> FRACBITS;
         if (start < -1) {
@@ -1928,10 +2136,9 @@ static void draw_patch_columns(int patch_num, int patch_head, int16_t *col_heads
                     uint8_t *p = render_frame_buffer + __mul_instruction(c.yl, SCREENWIDTH) + c.x +
                                  ((i & 0x8000u) >> 7u);
                     assert (c.texturemid != TEXTUREMID_PLANE);
-                    fixed_t fracstep = DDA_UP_SHIFT(c.scale);
-                    if (!fracstep) fracstep = 0x10000;
+                    fixed_t fracstep = patch_column_step(c);
                     fixed_t frac = UP_SHIFT(c.texturemid) + (c.yl - centery) * fracstep;
-                    col_render(p, c.yh - c.yl, pixels, frac, fracstep, dc_colormap);
+                    col_render(p, c.yh - c.yl, pixels, frac, fracstep, dc_colormap, patch_row_mask(c));
                     i = c.next;
                 } while (i != -1);
             } else {
@@ -1943,8 +2150,7 @@ static void draw_patch_columns(int patch_num, int patch_head, int16_t *col_heads
                     should_be_const lighttable_t *dc_colormap = colormaps + 256 * c.colormap_index;
 #endif
                     assert (c.texturemid != TEXTUREMID_PLANE);
-                    fixed_t fracstep = DDA_UP_SHIFT(c.scale);
-                    if (!fracstep) fracstep = 0x10000;
+                    fixed_t fracstep = patch_column_step(c);
                     fixed_t frac = UP_SHIFT(c.texturemid) + (c.yl - centery) * fracstep;
 //                    if (get_core_num()) {
 //                        for(int yy=c.yl;yy<=c.yh;yy++) {
@@ -1957,7 +2163,12 @@ static void draw_patch_columns(int patch_num, int patch_head, int16_t *col_heads
 //                            p += SCREENWIDTH;
 //                        }
 //                    }
+#if DOOM_EP0172_HIRES
+                    draw_wall_column(p, c.yh - c.yl, pixels, frac, fracstep, dc_colormap,
+                                     wall ? col_height[col] : 0, patch_row_mask(c));
+#else
                     col_render(p, c.yh - c.yl, pixels, frac, fracstep, dc_colormap);
+#endif
                     i = c.next;
                 } while (i != -1);
             }
@@ -2196,7 +2407,7 @@ static void draw_composite_columns(int texture_num, int tex_head) {
                                 } else {
     #pragma GCC diagnostic push
     #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-                                    uint8_t prev_pixel;
+                                    uint8_t prev_pixel = 0;
     #pragma GCC diagnostic pop
                                     for (int j = 0; j < run.src_offset; j++) {
                                         //                    uint16_t p = th_decode_16(rp_decoder, &bi);
@@ -2256,6 +2467,7 @@ static void draw_composite_columns(int texture_num, int tex_head) {
                                 fixed_t fracstep = DDA_UP_SHIFT(c.scale);
                                 if (!fracstep) fracstep = 0x10000;
                                 fixed_t frac = UP_SHIFT(c.texturemid) + (c.yl - centery) * fracstep;
+                                // Composite patches can have undecoded gaps between runs.
                                 col_render(p, c.yh - c.yl, pixels, frac, fracstep, dc_colormap);
                                 i = c.next;
                             } while (i != -1);
@@ -2400,6 +2612,18 @@ static void draw_splash(int patch_num, int top, int bottom, uint8_t *dest, int s
     int w = patch_width(pdi.patch);
     int h = patch_height(pdi.patch);
     assert(w == 320 && h == 200);
+#if DOOM_EP0172_HIRES
+    // Full-page artwork is still encoded as 320 columns of 200 pixels.
+    int dx = (SCREENWIDTH - w) / 2, dy = (SCREENHEIGHT - h) / 2;
+    int pitch = single_col < 0 ? SCREENWIDTH : 1;
+    memset(dest, 0, (bottom - top) * pitch);
+    if (single_col >= w) return;
+    int first = std::max(top, dy);
+    if (first >= std::min(bottom, dy + h)) return;
+    dest += (first - top) * pitch + (single_col < 0 ? dx : 0);
+    top = first - dy;
+    bottom = std::min(bottom - dy, h);
+#endif
     const uint16_t *col_offsets = pdi.col_offsets;
     const uint8_t *patch_decoder_table = get_patch_decoder_table(patch_num, pdi.decoder);
     uint32_t delta = (bottom - top) * SCREENWIDTH - 1;
@@ -2436,7 +2660,7 @@ static void draw_splash(int patch_num, int top, int bottom, uint8_t *dest, int s
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-            uint8_t prev_pixel;
+            uint8_t prev_pixel = 0;
 #pragma GCC diagnostic pop
             for (y = 0; y < top; y++) {
                 uint16_t p = th_decode_table_special_16(pdi.decoder, patch_decoder_table, &bi);
@@ -2470,29 +2694,43 @@ extern "C" int M_Random();
 void maybe_draw_single_screen(int patch_num) {
     if (sub_gamestate == 0) {
         next_video_type = VIDEO_TYPE_SINGLE;
+#if DOOM_EP0172_CANVAS
+        draw_splash(patch_num, 0, SCREENHEIGHT, frame_buffer[0]);
+        sub_gamestate = 2;
+#else
         draw_splash(patch_num, 0, MAIN_VIEWHEIGHT, frame_buffer[render_frame_index]);
         sub_gamestate = 1;
     } else if (sub_gamestate == 1) {
         draw_splash(patch_num, MAIN_VIEWHEIGHT, SCREENHEIGHT,
                     frame_buffer[render_frame_index^1] + (MAIN_VIEWHEIGHT - 32) * SCREENWIDTH);
         sub_gamestate = 2;
+#endif
     }
 }
 
+#if !DOOM_EP0172_CANVAS
 void draw_stbar_on_framebuffer(int frame, boolean refresh) {
     V_BeginPatchList(vpatchlists->framebuffer);
     // we call ST_drawwidgets directly as we don't want to mess with palette stuff (we call this during startup when not initialized)
 //    ST_Drawer(false, refresh);
     ST_drawWidgets(refresh);
     // draw the status bar onto the bottom (now non visible part of the top buffer)
+#if DOOM_EP0172_HIRES
+    memset(frame_buffer[frame] + (MAIN_VIEWHEIGHT - 32) * SCREENWIDTH, 0, 32 * SCREENWIDTH);
+#endif
     I_VideoBuffer = frame_buffer[frame] - 32 * SCREENWIDTH;
     V_RestoreBuffer();
     V_DrawPatchList(vpatchlists->framebuffer);
     I_VideoBuffer = render_frame_buffer;
 }
 
+#endif
+
 static void draw_framebuffer_patches_fullscreen() {
     V_RestoreBuffer();
+#if DOOM_EP0172_CANVAS
+    V_DrawPatchList(vpatchlists->framebuffer);
+#else
     vpatch_clip_bottom = MAIN_VIEWHEIGHT;
     V_DrawPatchList(vpatchlists->framebuffer);
     I_VideoBuffer = frame_buffer[render_frame_index^1] - 32 * SCREENWIDTH;
@@ -2502,6 +2740,7 @@ static void draw_framebuffer_patches_fullscreen() {
     V_DrawPatchList(vpatchlists->framebuffer);
     vpatch_clip_top = 0;
     I_VideoBuffer = frame_buffer[render_frame_index];
+#endif
 }
 
 void draw_fullscreen_background(int top, int bottom) {
@@ -2509,8 +2748,12 @@ void draw_fullscreen_background(int top, int bottom) {
     assert((top < MAIN_VIEWHEIGHT && bottom <= MAIN_VIEWHEIGHT) ||
            (top >= MAIN_VIEWHEIGHT && bottom > MAIN_VIEWHEIGHT));
     int patch_num = 0;
+#if DOOM_EP0172_CANVAS
+    byte *top_pixel = render_frame_buffer + top * SCREENWIDTH;
+#else
     byte *top_pixel = top < MAIN_VIEWHEIGHT ? render_frame_buffer + top * SCREENWIDTH :
                         frame_buffer[render_frame_index^1] + (top - 32) * SCREENWIDTH;
+#endif
     switch (gamestate) {
         case GS_INTERMISSION:
             patch_num = wi_background_patch_num;
@@ -2567,9 +2810,11 @@ void draw_fullscreen_background(int top, int bottom) {
         // need to draw the initial text
         V_BeginPatchList(vpatchlists->framebuffer);
         WI_Drawer();
+#if !DOOM_EP0172_CANVAS
         if (top >= MAIN_VIEWHEIGHT) {
             I_VideoBuffer = frame_buffer[render_frame_index ^ 1] - 32 * SCREENWIDTH;
         }
+#endif
         V_RestoreBuffer();
         vpatch_clip_top = top;
         vpatch_clip_bottom = bottom;
@@ -2604,6 +2849,10 @@ static void uh_oh_discard_columns(int render_col_limit) {
         }
     }
 }
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_NATIVE
+#include "pico/ep0172/weapon_test.inc"
+#endif
+
 void pd_end_frame(int wipe_start) {
     EP0172_RENDER_STAGE(29);
     DEBUG_PINS_SET(start_end, 2);
@@ -2629,7 +2878,9 @@ void pd_end_frame(int wipe_start) {
     bool showing_help = inhelpscreens;
     static boolean was_in_help;
     if (gamestate == GS_LEVEL) {
+#if !DOOM_EP0172_CANVAS
         if (!wipestate && (!showing_help || !was_in_help)) render_frame_index ^= 1;
+#endif
     } else {
         // we expect all the rendering code to be a no-op
         assert(render_col_count == 0);
@@ -2652,6 +2903,20 @@ void pd_end_frame(int wipe_start) {
             post_wipecount = 0; // this causes us to redraw intermission screens
             sub_gamestate = 0; // and splash screens
         }
+#if DOOM_EP0172_CANVAS
+        // The panel retains the outgoing image. Compose the entire incoming
+        // scene once before the display core starts the transition.
+        if (wipe_start || was_in_help) {
+            sub_gamestate = post_wipecount = 0;
+            if (gamestate != GS_LEVEL) {
+                next_video_type = VIDEO_TYPE_SINGLE;
+                I_VideoBuffer = render_frame_buffer;
+                draw_fullscreen_background(0, MAIN_VIEWHEIGHT);
+                draw_fullscreen_background(MAIN_VIEWHEIGHT, SCREENHEIGHT);
+            }
+            if (wipe_start && pd_frame > 1) ep0172_transition = true;
+        }
+#else
         switch (wipestate) {
             case WIPESTATE_NONE: {
                 if (wipe_start) {
@@ -2730,7 +2995,7 @@ void pd_end_frame(int wipe_start) {
             }
             case WIPESTATE_SKIP3: {
                 // todo check we are on the right frame before exiting
-                if (wipe_min >= 200) {
+                if (wipe_min >= SCREENHEIGHT) {
                     next_video_type = gamestate == GS_LEVEL ? VIDEO_TYPE_DOUBLE : VIDEO_TYPE_SINGLE;
                     wipestate = WIPESTATE_NONE;
                     post_wipecount = 0;
@@ -2738,6 +3003,7 @@ void pd_end_frame(int wipe_start) {
                 break;
             }
         }
+#endif
     }
     I_VideoBuffer = render_frame_buffer;
     if (wipestate) list_buffer_limit -= 4096;
@@ -2751,6 +3017,24 @@ void pd_end_frame(int wipe_start) {
 //    printf("CF0 %p ll %p ttl %p overall %p\n", cached_flat0, list_buffer_limit, this_time_limit, list_buffer + sizeof(list_buffer));
     last_list_buffer_limit = list_buffer_limit;
 
+#if DOOM_EP0172_STREAM
+    // A dense view can exceed the fixed list before any pixels are drawn.
+    // Retry a smaller range and commit only complete ranges to the canvas.
+    // Each retry invalidates decoded flats overwritten by the larger list.
+    while (true) {
+        while (range_full && !showing_help && gamestate == GS_LEVEL) {
+            if (range_end - range_begin <= 1) I_Error("Column list exhausted");
+            range_end = range_begin + (range_end - range_begin) / 2;
+            cached_flat_slots = 0;
+            clear_column_lists();
+            R_RebuildViewColumns();
+            reclip_fuzz_columns();
+#if DOOM_EP0172_USB_TEST
+            ++split_count;
+#endif
+        }
+        more_ranges = range_end < SCREENWIDTH;
+#endif
     int new_cache_flat_slots = 1 + ((int)(cached_flat0 - list_buffer - render_col_count * sizeof(pd_column))) / 4096;
     if (new_cache_flat_slots < 1) {
         // flat 0 - list_buffer - render_col_count * 12 == 4096
@@ -2758,9 +3042,6 @@ void pd_end_frame(int wipe_start) {
 //        printf("THIS IS A PROBLEM LIMIT TO %d cols\n", render_col_limit);
         new_cache_flat_slots = 1;
         uh_oh_discard_columns(render_col_limit);
-    } else if (render_col_count == RENDER_COL_MAX) {
-        static int foo;
-//        printf("OOPS MAXXED OUT %d\n", foo++);
     }
     for(int i=cached_flat_slots; i<new_cache_flat_slots; i++) {
         cached_flat_picnum[i] = 0xff;
@@ -2776,7 +3057,7 @@ void pd_end_frame(int wipe_start) {
                 for (int j = 0; j < 32; j++) {
                     if (not_fully_covered_cols[i] & (1u << j)) {
                         uint32_t *dest = (uint32_t *) (render_frame_buffer + i * 4 * 32 + j * 4 +
-                                                       not_fully_covered_yl * SCREENHEIGHT);
+                                                       not_fully_covered_yl * SCREENWIDTH);
                         for (int y = not_fully_covered_yl; y <= not_fully_covered_yh; y++, dest += SCREENWIDTH / 4) {
                             *dest = 0;
                         }
@@ -2786,6 +3067,29 @@ void pd_end_frame(int wipe_start) {
         }
     }
     // render the visplane identifiers, freeing up the visplane columns (which we will use below)
+#if DOOM_EP0172_HIRES
+    if (!base_palette) base_palette = (const uint8_t *)W_CacheLumpName("PLAYPAL", PU_STATIC);
+#endif
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_HIRES
+#if DOOM_EP0172_NATIVE
+    if (pd_weapon_test_active()) {
+        memset(render_frame_buffer, weapon_background, SCREENWIDTH * SCREENHEIGHT);
+    } else
+#endif
+    if (gamestate == GS_LEVEL && !showing_help && !automapactive) {
+        unsigned covered = 0;
+        for (int x = 0; x < SCREENWIDTH; ++x)
+            for (int i = column_heads[x]; i >= 0; i = render_cols[i].next)
+                covered += render_cols[i].yh - render_cols[i].yl + 1;
+#if DOOM_EP0172_STREAM
+        unsigned width = range_end - range_begin;
+#else
+        unsigned width = SCREENWIDTH;
+#endif
+        missing_pixels = std::max(missing_pixels, width * MAIN_VIEWHEIGHT - covered);
+        peak_columns = std::max(peak_columns, (unsigned)render_col_count);
+    }
+#endif
     int16_t fr_list = predraw_visplanes();
 
     // ... now we can be parallel
@@ -2813,6 +3117,34 @@ void pd_end_frame(int wipe_start) {
     sem_acquire_blocking(&core1_done);
     EP0172_SYNC_STAGE(4);
     draw_fuzz_columns();
+#if DOOM_EP0172_STREAM
+        if (!more_ranges) break;
+        range_begin = range_end;
+        range_end = SCREENWIDTH;
+        clear_column_lists();
+        R_RebuildViewColumns();
+        reclip_fuzz_columns();
+    }
+#endif
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_HIRES
+#if DOOM_EP0172_NATIVE
+    if (pd_weapon_test_active()) check_weapon_frame();
+#endif
+    if (gamestate == GS_LEVEL && !showing_help && !automapactive) {
+        unsigned run = 0;
+        const uint8_t *line = render_frame_buffer + SCREENWIDTH * (MAIN_VIEWHEIGHT / 2);
+        for (int x = 0; x < SCREENWIDTH; ++x) {
+            run = line[x] == 0 ? run + 1 : 0;
+            black_run = std::max(black_run, run);
+        }
+        if (!(pd_frame & 31)) {
+            printf("GEOM map=%d x=%d y=%d angle=%u cols=%u splits=%u holes=%u black=%u\n",
+                   gamemap, viewx >> 16, viewy >> 16, (unsigned)(viewangle >> 24),
+                   peak_columns, split_count, missing_pixels, black_run);
+            peak_columns = split_count = missing_pixels = black_run = 0;
+        }
+    }
+#endif
     DEBUG_PINS_CLR(full_render, 1);
     NetUpdate();
 
@@ -2844,9 +3176,13 @@ void pd_end_frame(int wipe_start) {
                     // todo we don't need to check wi_background_patch_num
                     if (post_wipecount == 1 && wi_background_patch_num) {
                         // at this point the text should be drawn by overlay, so we must erease it from the background
+#if DOOM_EP0172_CANVAS
+                        draw_splash(wi_background_patch_num, 0, SCREENHEIGHT, frame_buffer[0]);
+#else
                         draw_splash(wi_background_patch_num, 0, MAIN_VIEWHEIGHT, frame_buffer[render_frame_index]);
                         draw_splash(wi_background_patch_num, MAIN_VIEWHEIGHT, SCREENHEIGHT,
                                     frame_buffer[render_frame_index ^ 1] + (MAIN_VIEWHEIGHT - 32) * SCREENWIDTH);
+#endif
                     }
                     post_wipecount++;
                 }
@@ -2888,6 +3224,7 @@ void pd_end_frame(int wipe_start) {
             case GS_DEMOSCREEN: {
                 //assert(num_framedrawables == 0);
                 if (!wipestate) {
+#if !DOOM_EP0172_CANVAS
                     static bool warmup_done;
                     if (!warmup_done) {
                         // hack alert: we draw the status bar (to be immediately overdrawn) as a first thing so that we don't have a cold cache
@@ -2895,6 +3232,7 @@ void pd_end_frame(int wipe_start) {
                         draw_stbar_on_framebuffer(render_frame_index, false);
                         warmup_done = true;
                     }
+#endif
                     int pnum = W_GetNumForName(pagename);
                     assert(pnum);
                     maybe_draw_single_screen(pnum);
@@ -2959,12 +3297,26 @@ void pd_end_frame(int wipe_start) {
     if (render_menu_etc_to_fb) {
         // render menu/hu to framebuffer
         V_RestoreBuffer();
+        vpatch_clip_bottom = MAIN_VIEWHEIGHT;
         V_DrawPatchList(vpatchlists->framebuffer);
+        vpatch_clip_bottom = SCREENHEIGHT;
     }
     if (pre_wipe_state == PRE_WIPE_EXTRA_FRAME_NEEDED) {
         pre_wipe_state = PRE_WIPE_EXTRA_FRAME_DONE;
     }
 
+#if DOOM_EP0172_CANVAS
+    if (ep0172_transition && next_video_type == VIDEO_TYPE_DOUBLE) {
+        // Materialize the HUD for the melt only. Ordinary frames composite
+        // it during scanout, so their indexed bottom rows are otherwise stale.
+        uint8_t *hud = render_frame_buffer + MAIN_VIEWHEIGHT * SCREENWIDTH;
+        memset(hud, 0, (SCREENHEIGHT - MAIN_VIEWHEIGHT) * SCREENWIDTH);
+        V_RestoreBuffer();
+        vpatch_clip_top = MAIN_VIEWHEIGHT;
+        V_DrawPatchList(vpatchlists->overlays[render_overlay_index]);
+        vpatch_clip_top = 0;
+    }
+#endif
     next_frame_index = render_frame_index;
     next_overlay_index = render_overlay_index;
     render_overlay_index ^= 1;
@@ -2986,12 +3338,35 @@ void pd_core1_loop() {
     EP0172_SYNC_STAGE(6);
     sem_acquire_blocking(&core1_wake);
     EP0172_SYNC_STAGE(7);
+#if DOOM_EP0172_STREAM
+    bool again;
+    do {
+#endif
 #if USE_CORE1_FOR_FLATS
     while (!sem_acquire_timeout_ms(&core1_do_flats, 1)) {
         SafeUpdateSound();
     }
     interp_in_use = true;
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_HIRES
+    uint32_t start = time_us_32();
+#endif
     draw_visplanes(core1_fr_list);
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_HIRES
+    unsigned elapsed = time_us_32() - start;
+    flat_time += elapsed;
+    flat_max = std::max(flat_max, elapsed);
+    if (!(pd_frame & 63)
+#if DOOM_EP0172_STREAM
+        && !more_ranges
+#endif
+    ) {
+        printf("FLATS filter=%u pixels=%u/%u/%u avg_us=%u max_us=%u\n",
+               (unsigned)ep0172_filter, filtered_pixels[0]/64, filtered_pixels[1]/64,
+               filtered_pixels[2]/64, flat_time/64, flat_max);
+        memset(filtered_pixels, 0, sizeof(filtered_pixels));
+        flat_time = flat_max = 0;
+    }
+#endif
     interp_in_use = false;
 #if USE_CORE1_FOR_REGULAR
     while (!sem_acquire_timeout_ms(&core1_do_regular, 1)) {
@@ -3006,13 +3381,41 @@ void pd_core1_loop() {
     }
 #endif
     EP0172_SYNC_STAGE(9);
+#if DOOM_EP0172_STREAM
+    // Read before releasing core 0, which can immediately start a new range.
+    again = more_ranges;
+#endif
     sem_release(&core1_done);
+#if DOOM_EP0172_STREAM
+    } while (again);
+#endif
 }
 
 #if PICO_ON_DEVICE
 extern "C" {
 #include "i_picosound.h"
 }
+#if DOOM_EP0172_PICO2
+#include "pico/multicore.h"
+#if DOOM_EP0172_STREAM
+extern "C" void ep0172_stream_wait(void);
+#endif
+// The SPI display loop sleeps between frames. Wait for the previous scan
+// conversion, then use the SDK RAM-resident lockout while XIP is unavailable.
+void pd_start_save_pause(void) {
+    sem_acquire_blocking(&display_frame_freed);
+#if DOOM_EP0172_STREAM
+    // The IRQ needs XIP until the last strip has reached the SPI FIFO.
+    ep0172_stream_wait();
+#endif
+    multicore_lockout_start_blocking();
+}
+
+void pd_end_save_pause(void) {
+    multicore_lockout_end_blocking();
+    sem_release(&display_frame_freed);
+}
+#else
 static uint8_t old_video_type;
 void pd_start_save_pause(void) {
     I_PicoSoundFade(false);
@@ -3042,6 +3445,7 @@ void pd_end_save_pause(void) {
         I_UpdateSound();
     }
 }
+#endif
 
 #endif
 
@@ -3052,6 +3456,8 @@ void th_bit_overrun(th_bit_input *bi) {
 }
 
 uint8_t *pd_get_work_area(uint32_t *size) {
+    // Serialization can overwrite flat textures at the far end of this buffer.
+    cached_flat_slots = 0;
     *size = last_list_buffer_limit - list_buffer;
     return list_buffer;
 }

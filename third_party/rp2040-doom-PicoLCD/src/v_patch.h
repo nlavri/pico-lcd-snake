@@ -103,9 +103,16 @@ typedef PACKED_STRUCT (
         // this is index 1-> in a patchlist
         struct {
             uint32_t x:9;
+#if DOOM_EP0172_STREAM
+            // Longest repeat is the 24-tile save slot border.
+            uint32_t repeat:5;
+            uint32_t patch_handle:9;
+            uint32_t y:9;
+#else
             uint32_t repeat:6;
             uint32_t patch_handle:9;
             uint32_t y:8;
+#endif
         } entry;
     };
 }) vpatchlist_t;

@@ -25,10 +25,30 @@
 
 // Screen width and height.
 
+#if DOOM_EP0172_STREAM
+#define SCREENWIDTH EP_RENDER_WIDTH
+#if DOOM_EP0172_NATIVE
+#define SCREENHEIGHT 320
+#else
+#define SCREENHEIGHT (EP_RENDER_WIDTH * 5 / 8)
+#endif
+#elif DOOM_EP0172_CANVAS
+#define SCREENWIDTH  384
+#define SCREENHEIGHT 240
+#elif DOOM_EP0172_HIRES
+#define SCREENWIDTH  352
+#define SCREENHEIGHT 220
+#else
 #define SCREENWIDTH  320
 #define SCREENHEIGHT 200
+#endif
 #if DOOM_TINY
+#if DOOM_EP0172_NATIVE
+// Reserve a 3:2 enlargement of the 320x32 status artwork on both axes.
+#define MAIN_VIEWHEIGHT (SCREENHEIGHT - 48)
+#else
 #define MAIN_VIEWHEIGHT (SCREENHEIGHT - 32 /* ST_HEIGHT */)
+#endif
 #endif
 
 // Screen height used when aspect_ratio_correct=true.
@@ -96,6 +116,10 @@ extern int vanilla_keyboard_mapping;
 #endif
 extern boolean screensaver_mode;
 extern isb_int8_t usegamma;
+#if DOOM_EP0172_HIRES
+extern boolean ep0172_smooth;
+extern boolean ep0172_filter;
+#endif
 extern pixel_t *I_VideoBuffer;
 
 extern int screen_width;
@@ -123,6 +147,9 @@ enum {
 };
 #define FIRST_VIDEO_TYPE_WITH_OVERLAYS VIDEO_TYPE_DOUBLE
 
+#if DOOM_EP0172_CANVAS
+extern boolean ep0172_transition;
+#endif
 extern uint8_t next_video_type;
 extern uint8_t next_frame_index; // next frame_index to be picked up by the diplsau
 extern uint8_t next_overlay_index;

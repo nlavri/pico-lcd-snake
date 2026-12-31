@@ -137,10 +137,15 @@ static byte *AutoAllocMemory(int *size, int default_ram, int min_ram)
 #if PICO_ON_DEVICE
         // The current Pico SDK defines __HeapLimit at __StackLimit, which is
         // the top of main SRAM.  The zone must instead start after statically
-        // allocated RAM and grow up to SRAM4_BASE.
+        // allocated RAM and stay within the short-pointer range.
         extern char __end__;
         zonemem = (uint8_t *)((((uintptr_t)&__end__) + 3u) & ~(uintptr_t)3u);
+#if DOOM_EP0172_SCAN_SYNC
+        extern uint8_t __doom_zone_end;
+        *size = &__doom_zone_end - zonemem;
+#else
         *size = ((uint8_t *)SRAM4_BASE) - zonemem;
+#endif
 #else
 #error use zone for malloc only on device
 #endif
@@ -455,6 +460,11 @@ void handle_exit_key_down(int scancode, bool shift, uint8_t *kb_buffer, int kb_l
 uint8_t *exit_screen_kb_buffer_80;
 void __attribute((noreturn)) I_Quit (void)
 {
+#if DOOM_EP0172_PICO2
+    // Standalone firmware has no DOS console to exit to.
+    watchdog_reboot(0, 0, 0);
+    while (true) tight_loop_contents();
+#endif
 #if !NO_USE_ENDDOOM
     extern void D_Endoom();
 #endif

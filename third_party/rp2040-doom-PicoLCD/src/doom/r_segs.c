@@ -355,6 +355,15 @@ void R_RenderSegLoop(void) {
             texturecolumn = rw_offset - FixedMul(finetangent(angle), rw_distance);
             texturecolumn >>= FRACBITS;
             // calculate lighting
+#if DOOM_EP0172_HIRES
+            // Each pair of scale entries shares a shade. Distribute the
+            // transition across four columns instead of a hard vertical band.
+            if (ep0172_filter && !fixedcolormap) {
+                unsigned phase = (rw_x * 3u) & 3u;
+                index = ((unsigned)rw_scale + (phase << (LIGHTSCALESHIFT - 1)))
+                        >> LIGHTSCALESHIFT;
+            } else
+#endif
             index = rw_scale >> LIGHTSCALESHIFT;
 
             if (index >= MAXLIGHTSCALE)

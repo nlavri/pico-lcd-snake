@@ -146,7 +146,7 @@ boolean			menuactive;
 #define LINEHEIGHT		16
 
 extern boolean		sendpause;
-char			savegamestrings[6][SAVESTRINGSIZE];
+char			savegamestrings[SAVE_SLOT_COUNT][SAVESTRINGSIZE];
 #if !DOOM_TINY
 char	endstring[160];
 #endif
@@ -384,6 +384,40 @@ menu_t  NewDef =
 //
 // OPTIONS MENU
 //
+#if DOOM_EP0172_PICO2
+static boolean display_dirty;
+static void M_ChangeGamma(int choice)
+{
+    display_dirty = true;
+    __atomic_store_n(&usegamma, (usegamma + (choice ? 1 : 4)) % 5, __ATOMIC_RELAXED);
+#if DOOM_EP0172_USB_TEST
+    printf("VIDEO gamma=%d\n", usegamma);
+#endif
+}
+#if DOOM_EP0172_HIRES
+static void M_ChangeFilter(int choice)
+{
+    (void)choice;
+    display_dirty = true;
+    __atomic_store_n(&ep0172_filter, !ep0172_filter, __ATOMIC_RELAXED);
+#if DOOM_EP0172_USB_TEST
+    printf("VIDEO filter=%d\n", ep0172_filter);
+#endif
+}
+#if !DOOM_EP0172_NATIVE
+static void M_ChangeScaling(int choice)
+{
+    (void)choice;
+    display_dirty = true;
+    __atomic_store_n(&ep0172_smooth, !ep0172_smooth, __ATOMIC_RELAXED);
+#if DOOM_EP0172_USB_TEST
+    printf("VIDEO smooth=%d\n", ep0172_smooth);
+#endif
+}
+#endif
+#endif
+#endif
+
 enum
 {
 #if NET_MENU
@@ -391,6 +425,15 @@ enum
 #endif
     endgame,
     messages,
+#if DOOM_EP0172_PICO2
+    opt_gamma,
+#if DOOM_EP0172_HIRES
+#if !DOOM_EP0172_NATIVE
+    opt_scaling,
+#endif
+    opt_filter,
+#endif
+#endif
 #if !DOOM_TINY
     detail,
     scrnsize,
@@ -411,6 +454,15 @@ static const menuitem_t OptionsMenu[]=
 #endif
     {1,VPATCH_NAME(M_ENDGAM),'e',	M_EndGame},
     {1,VPATCH_NAME(M_MESSG),	'm',M_ChangeMessages},
+#if DOOM_EP0172_PICO2
+    {2,VPATCH_NAME_INVALID,'g',M_ChangeGamma},
+#if DOOM_EP0172_HIRES
+#if !DOOM_EP0172_NATIVE
+    {2,VPATCH_NAME_INVALID,'c',M_ChangeScaling},
+#endif
+    {2,VPATCH_NAME_INVALID,'f',M_ChangeFilter},
+#endif
+#endif
 #if !DOOM_TINY
     {1,VPATCH_NAME(M_DETAIL),'g',	M_ChangeDetail},
     {2,VPATCH_NAME(M_SCRNSZ),'s',	M_SizeDisplay},
@@ -570,16 +622,7 @@ menu_t  SoundDef =
 //
 // LOAD GAME MENU
 //
-enum
-{
-    load1,
-    load2,
-    load3,
-    load4,
-    load5,
-    load6,
-    load_end
-} load_e;
+enum { load_end = SAVE_SLOT_COUNT };
 
 static_assert(count_of(savegamestrings) == load_end, "");
 
@@ -591,8 +634,12 @@ menuitem_t LoadMenu[]=
     {1,VPATCH_NAME_INVALID, '3', M_LoadSelect},
     {1,VPATCH_NAME_INVALID, '4', M_LoadSelect},
     {1,VPATCH_NAME_INVALID, '5', M_LoadSelect},
+#if SAVE_SLOT_COUNT > 5
     {1,VPATCH_NAME_INVALID, '6', M_LoadSelect}
+#endif
 };
+
+static_assert(count_of(LoadMenu) == SAVE_SLOT_COUNT, "slot menu size");
 
 menu_t  LoadDef =
 {
@@ -616,8 +663,12 @@ menuitem_t SaveMenu[]=
     {1,VPATCH_NAME_INVALID, '3', M_SaveSelect},
     {1,VPATCH_NAME_INVALID, '4', M_SaveSelect},
     {1,VPATCH_NAME_INVALID, '5', M_SaveSelect},
+#if SAVE_SLOT_COUNT > 5
     {1,VPATCH_NAME_INVALID, '6', M_SaveSelect}
+#endif
 };
+
+static_assert(count_of(SaveMenu) == SAVE_SLOT_COUNT, "slot menu size");
 
 menu_t  SaveDef =
 {
@@ -661,12 +712,19 @@ void M_ReadSaveStrings(void)
 #elif PICO_ON_DEVICE
     flash_slot_info_t slots[load_end];
     P_SaveGameGetExistingFlashSlotAddresses(slots, count_of(slots));
+#if DOOM_EP0172_USB_TEST
+    for (int i = 0; i < load_end; ++i) printf("SLOT %d bytes=%u\n", i+1, slots[i].size);
+#endif
     for (int i = 0;i < load_end;i++) {
         if (slots[i].data) {
             M_StringCopy(savegamestrings[i], (const char *)slots[i].data, SAVESTRINGSIZE);
             LoadMenu[i].status = 1;
         } else {
+#if DOOM_EP0172_PICO2
+            M_snprintf(savegamestrings[i], SAVESTRINGSIZE, "SLOT %d   EMPTY", i + 1);
+#else
             M_StringCopy(savegamestrings[i], EMPTYSTRING, SAVESTRINGSIZE);
+#endif
             LoadMenu[i].status = 0;
         }
     }
@@ -803,6 +861,25 @@ void M_DoSave(int slot)
 	quickSaveSlot = slot;
 }
 
+#if DOOM_EP0172_PICO2
+static boolean ConfirmOverwrite(int key)
+{
+    if (key != key_menu_confirm) return true;
+    M_DoSave(saveSlot);
+    return false;
+}
+
+void M_SaveSelect(int choice)
+{
+    if (!LoadMenu[choice].status) {
+        M_DoSave(choice);
+        return;
+    }
+    saveSlot = choice;
+    M_snprintf(tempstring, sizeof(tempstring), "OVERWRITE SLOT %d?\n\nBTN1 YES   BTN2 BACK", choice + 1);
+    M_StartMessage(tempstring, ConfirmOverwrite, true);
+}
+#else
 //
 // Generate a default save slot name when the user saves to
 // an empty slot via the joypad.
@@ -859,6 +936,7 @@ void M_SaveSelect(int choice)
     stringEntryIndex = strlen(savegamestrings[choice]);
     stringEntryMax = SAVESTRINGSIZE;
 }
+#endif
 
 static void M_StringEntryEnd() {
     // save using another variable since we only have two usages and they have differnet max lengths
@@ -1198,6 +1276,24 @@ vpatchname_t msgNames[2] = {VPATCH_NAME(M_MSGOFF), VPATCH_NAME(M_MSGON)};
 void M_DrawOptions(void)
 {
     V_DrawPatchDirect(108, 15, VPATCH_HANDLE(VPATCH_NAME(M_OPTTTL)));
+#if DOOM_EP0172_PICO2
+    static const char *const levels[] = {"OFF", "1", "2", "3", "4"};
+    int y = OptionsDef.y + LINEHEIGHT * opt_gamma + 3;
+    M_WriteText(OptionsDef.x, y, "GAMMA");
+    M_WriteText(OptionsDef.x + 120, y, levels[usegamma]);
+#if DOOM_EP0172_HIRES
+#if !DOOM_EP0172_NATIVE
+    y = OptionsDef.y + LINEHEIGHT * opt_scaling + 3;
+    M_WriteText(OptionsDef.x, y, "SCALING");
+    M_WriteText(OptionsDef.x + 120, y, ep0172_smooth ? "SMOOTH" : "SHARP");
+#endif
+    y = OptionsDef.y + LINEHEIGHT * opt_filter + 3;
+    M_WriteText(OptionsDef.x, y, "TEXTURES");
+    M_WriteText(OptionsDef.x + 120, y, ep0172_filter ? "FILTERED" : "CLASSIC");
+    M_WriteText(OptionsDef.x, 148, "TAP BTN2 FOR NEXT WEAPON");
+    M_WriteText(OptionsDef.x, 160, "HOLD BTN2 TO USE");
+#endif
+#endif
 
 #if !DOOM_TINY
     V_DrawPatchDirect(OptionsDef.x + 175, OptionsDef.y + LINEHEIGHT * detail,
@@ -1976,6 +2072,9 @@ boolean M_Responder (event_t* ev)
 	return false;
 
 #if !NO_USE_SAVE
+#if DOOM_EP0172_USB_TEST
+    printf("KEY %d menu=%d item=%d edit=%d\n", key, menuactive, itemOn, stringEntry);
+#endif
     // Save Game string input
     if (stringEntry)
     {
@@ -2045,11 +2144,19 @@ boolean M_Responder (event_t* ev)
 	return true;
     }
 #endif
+#if DOOM_EP0172_PICO2
+    if (menuactive && !messageToPrint && key == KEY_ESCAPE && currentMenu->prevMenu)
+        key = key_menu_back;
+#endif
     // Take care of any messages that need input
     if (messageToPrint)
     {
 	if (messageNeedsInput)
         {
+#if DOOM_EP0172_PICO2
+            if (key == KEY_ENTER) key = key_menu_confirm;
+            if (key == KEY_ESCAPE) key = key_menu_abort;
+#endif
             if (key != ' ' && key != KEY_ESCAPE
              && key != key_menu_confirm && key != key_menu_abort)
             {
@@ -2182,14 +2289,18 @@ boolean M_Responder (event_t* ev)
         }
         else if (key == key_menu_gamma)    // gamma toggle
         {
+#if DOOM_EP0172_PICO2
+            M_ChangeGamma(1);
+#else
 	    usegamma++;
 	    if (usegamma > 4)
 		usegamma = 0;
+#endif
 	    players[consoleplayer].message = DEH_String(gammamsg[usegamma]);
 #if !USE_WHD
             I_SetPalette (W_CacheLumpName (DEH_String("PLAYPAL"),PU_CACHE));
-#else
-        I_SetPaletteNum(0);
+#elif !DOOM_EP0172_PICO2
+            I_SetPaletteNum(0);
 #endif
 	    return true;
 	}
@@ -2461,6 +2572,9 @@ void M_Drawer (void)
     if (!menuactive)
 	return;
 
+#if DOOM_EP0172_HIRES
+    unsigned first_menu_patch = vpatchlist->header.size;
+#endif
     if (currentMenu->routine)
 	currentMenu->routine();         // call Draw routine
     
@@ -2498,6 +2612,15 @@ void M_Drawer (void)
     if (x >= 0)
         V_DrawPatchDirect(x + SKULLXOFF, currentMenu->y - 5 + itemOn*LINEHEIGHT,
                              VPATCH_HANDLE(skullName[whichSkull]));
+#if DOOM_EP0172_HIRES
+    // Keep the 320x200 menu artwork centred over the enlarged viewport.
+    if (!inhelpscreens) {
+        for (unsigned j = first_menu_patch; j < vpatchlist->header.size; ++j) {
+            vpatchlist[j].entry.x += (SCREENWIDTH - 320) / 2;
+            vpatchlist[j].entry.y += (SCREENHEIGHT - 200) / 2;
+        }
+    }
+#endif
     #endif
 }
 
@@ -2569,6 +2692,9 @@ void M_Ticker (void)
 //
 void M_Init (void)
 {
+#if DOOM_EP0172_PICO2
+    P_LoadDisplaySettings();
+#endif
     currentMenu = &MainDef;
     itemOn = currentMenu->lastOn;
     skullAnimCounter = 10;
@@ -2633,3 +2759,19 @@ void M_Init (void)
 #endif
 }
 
+
+#if DOOM_EP0172_PICO2
+// M_Ticker can run from NetUpdate while the renderer owns the frame.
+// Only the main loop, between completed frames, may park the other core.
+void M_FlushDisplaySettings(void)
+{
+    if (display_dirty && (!menuactive || currentMenu != &OptionsDef)) {
+        display_dirty = false;
+        boolean saved = P_SaveDisplaySettings();
+#if DOOM_EP0172_USB_TEST
+        printf("VIDEO saved=%d gamma=%d\n", saved, usegamma);
+#endif
+        if (!saved) M_StartMessage("DISPLAY SETTINGS NOT SAVED", NULL, false);
+    }
+}
+#endif

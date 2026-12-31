@@ -530,8 +530,6 @@ function(add_doom_tiny SUFFIX SCREEN)
 
         #NO_DRAW_MENU=1
         # SDK minimilization
-        PICO_TIME_DEFAULT_ALARM_POOL_MAX_TIMERS=1
-        PICO_DISABLE_SHARED_IRQ_HANDLERS=1
         PICO_USE_OPTIMISTIC_SBRK=1
 
         # MUSIC
@@ -600,14 +598,19 @@ function(add_doom_tiny SUFFIX SCREEN)
         NO_IERROR=1
     )
     if (SCREEN STREQUAL "ST7796_480_320_EP0172")
-        # The EP-0172 scanline path adds scaling and SPI conversion calls on
-        # core 1.  Its scratch-X data is moved to main SRAM below, allowing
-        # the renderer to use the complete 4 KiB bank as its stack.
+        # The EP-0172 renderer launches with its own 8 KiB stack in i_video.c.
         target_compile_definitions(doom_tiny${SUFFIX} PRIVATE
             PICO_CORE1_STACK_SIZE=0x1000)
     else()
         target_compile_definitions(doom_tiny${SUFFIX} PRIVATE
             PICO_CORE1_STACK_SIZE=0x0e00)
+    endif()
+    if(SCREEN STREQUAL "ST7796_480_320_EP0172" AND ep0172_usb_stats)
+        # Leave room for USB service and timed waits from both cores.
+        target_compile_definitions(doom_tiny${SUFFIX} PRIVATE PICO_TIME_DEFAULT_ALARM_POOL_MAX_TIMERS=8)
+    else()
+        target_compile_definitions(doom_tiny${SUFFIX} PRIVATE
+            PICO_TIME_DEFAULT_ALARM_POOL_MAX_TIMERS=1 PICO_DISABLE_SHARED_IRQ_HANDLERS=1)
     endif()
     if (PICO_ON_DEVICE)
         # target_link_libraries(doom_tiny${SUFFIX} PRIVATE hardware_spi)
@@ -704,6 +707,34 @@ target_compile_definitions(doom_tiny_ST7789_240_240_SPOTPEAR PRIVATE
 pico_enable_stdio_usb(doom_tiny_ST7789_240_240_SPOTPEAR 1)
 pico_enable_stdio_uart(doom_tiny_ST7789_240_240_SPOTPEAR 0)
 
+option(DOOM_EP0172_SCAN_SYNC "Time Pico 2 EP-0172 transfers using the panel scan counter" ON)
+option(DOOM_EP0172_FULLSCREEN "Upscale to 480x320 with a DMA column list on Pico 2" OFF)
+option(DOOM_EP0172_USB_TEST "Enable diagnostic USB menu key injection" OFF)
+option(DOOM_EP0172_HIRES "Render a high-resolution scene on the fullscreen Pico 2 EP-0172" OFF)
+option(DOOM_EP0172_NATIVE "Render the full 480x320 indexed canvas" OFF)
+option(DOOM_EP0172_STREAM "Expand indexed frames into alternating DMA strips" OFF)
+set(DOOM_EP0172_WIDTH "352" CACHE STRING "High resolution render width")
+set_property(CACHE DOOM_EP0172_WIDTH PROPERTY STRINGS 352 384 416 480)
+if(DOOM_EP0172_HIRES AND NOT DOOM_EP0172_WIDTH MATCHES "^(352|384|416|480)$")
+    message(FATAL_ERROR "Choose 352, 384, 416 or 480 for DOOM_EP0172_WIDTH")
+endif()
+if(DOOM_EP0172_HIRES AND NOT (PICO_PLATFORM MATCHES "^rp2350" AND DOOM_EP0172_SCAN_SYNC AND DOOM_EP0172_FULLSCREEN))
+    message(FATAL_ERROR "High resolution requires Pico 2, scan sync and fullscreen")
+endif()
+if(DOOM_EP0172_NATIVE AND NOT (DOOM_EP0172_STREAM AND DOOM_EP0172_WIDTH STREQUAL "480"))
+    message(FATAL_ERROR "Native mode needs 480-wide indexed streaming")
+endif()
+if(DOOM_EP0172_STREAM AND (NOT DOOM_EP0172_HIRES OR DOOM_EP0172_WIDTH LESS 384))
+    message(FATAL_ERROR "Indexed streaming needs a high resolution build of at least 384 pixels")
+endif()
+if(DOOM_EP0172_HIRES AND DOOM_EP0172_WIDTH GREATER 384 AND NOT DOOM_EP0172_STREAM)
+    message(FATAL_ERROR "Widths above 384 need DOOM_EP0172_STREAM")
+endif()
+option(DOOM_EP0172_SYNC_STATS "Report Pico 2 EP-0172 scan timing over USB" OFF)
+set(ep0172_usb_stats 0)
+if(PICO_PLATFORM MATCHES "^rp2350" AND DOOM_EP0172_SCAN_SYNC AND DOOM_EP0172_SYNC_STATS)
+    set(ep0172_usb_stats 1)
+endif()
 add_doom_tiny(_ST7796_480_320_EP0172 ST7796_480_320_EP0172)
 target_link_libraries(doom_tiny_ST7796_480_320_EP0172 PRIVATE
     tiny_settings
@@ -727,6 +758,48 @@ target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE
     PICO_COLORED_STATUS_LED_AVAILABLE=1
 )
 if(PICO_PLATFORM MATCHES "^rp2350")
+    if(DOOM_EP0172_SCAN_SYNC)
+        pico_add_linker_script_override_path(doom_tiny_ST7796_480_320_EP0172
+            ${CMAKE_CURRENT_LIST_DIR}/pico/ep0172 FILES section_extra_post_end.incl)
+        target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE
+            DOOM_EP0172_SCAN_SYNC=1 PICO_CLOCK_ADJUST_PERI_CLOCK_WITH_SYS_CLOCK=1)
+        if(DOOM_EP0172_HIRES)
+            find_package(Python3 REQUIRED COMPONENTS Interpreter)
+            set(projection_script ${CMAKE_CURRENT_LIST_DIR}/pico/ep0172/projection.py)
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                ${projection_script} ${CMAKE_CURRENT_LIST_DIR}/tables.c)
+            execute_process(COMMAND ${Python3_EXECUTABLE} ${projection_script}
+                ${CMAKE_CURRENT_BINARY_DIR} ${DOOM_EP0172_WIDTH} COMMAND_ERROR_IS_FATAL ANY)
+            target_include_directories(doom_tiny_ST7796_480_320_EP0172 PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+            target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE DOOM_EP0172_HIRES=1)
+            if(DOOM_EP0172_STREAM)
+                target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE
+                    DOOM_EP0172_STREAM=1 DOOM_EP0172_CANVAS=1 EP_RENDER_WIDTH=${DOOM_EP0172_WIDTH})
+                if(DOOM_EP0172_NATIVE)
+                    target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE DOOM_EP0172_NATIVE=1)
+                endif()
+                set(panel_reserve_kib 0)
+            elseif(DOOM_EP0172_WIDTH STREQUAL "384")
+                target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE DOOM_EP0172_384=1 DOOM_EP0172_CANVAS=1)
+                set(panel_reserve_kib 41)
+            else()
+                set(panel_reserve_kib 21)
+            endif()
+            target_link_options(doom_tiny_ST7796_480_320_EP0172 PRIVATE
+                "LINKER:--defsym=ep0172_reserve_kib=${panel_reserve_kib}")
+        endif()
+        if(DOOM_EP0172_FULLSCREEN)
+            target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE
+                DOOM_EP0172_FULLSCREEN=1)
+        endif()
+    endif()
+    if(ep0172_usb_stats)
+        if(DOOM_EP0172_USB_TEST)
+            target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE DOOM_EP0172_USB_TEST=1)
+        endif()
+        target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE
+            DOOM_EP0172_SYNC_STATS=1 PICO_STDIO_USB_STDOUT_TIMEOUT_US=1000)
+    endif()
     target_compile_definitions(doom_tiny_ST7796_480_320_EP0172 PRIVATE
         DOOM_EP0172_NATIVE_VIEW=0
         DOOM_EP0172_BALANCED_VIEW=1
@@ -743,6 +816,6 @@ else()
         DOOM_EP0172_PANEL_RATE_CONTROL=0
         DOOM_EP0172_PICO2=0)
 endif()
-pico_enable_stdio_usb(doom_tiny_ST7796_480_320_EP0172 0)
+pico_enable_stdio_usb(doom_tiny_ST7796_480_320_EP0172 ${ep0172_usb_stats})
 pico_enable_stdio_uart(doom_tiny_ST7796_480_320_EP0172 0)
 

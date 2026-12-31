@@ -205,6 +205,16 @@ static const key_type_t * const weapon_keys[] = {
 // Set to -1 or +1 to switch to the previous or next weapon.
 
 static int next_weapon = 0;
+#if DOOM_EP0172_PICO2
+static boolean board_use;
+
+void G_QueueBoardAction(boolean cycle_weapon)
+{
+    if (gamestate != GS_LEVEL || menuactive || demoplayback) return;
+    if (cycle_weapon) next_weapon = 1;
+    else board_use = true;
+}
+#endif
 
 // Used for prev/next weapon keys.
 
@@ -526,6 +536,16 @@ void G_BuildTiccmd (ticcmd_t* cmd, int maketic)
 	dclicks = 0;                   
     } 
 
+#if DOOM_EP0172_PICO2
+    if (board_use && gamestate == GS_LEVEL && !menuactive) {
+        cmd->buttons |= BT_USE;
+#if DOOM_EP0172_USB_TEST
+        printf("INPUT use\n");
+#endif
+    }
+    board_use = false;
+#endif
+
     // If the previous or next weapon button is pressed, the
     // next_weapon variable is set to change weapons when
     // we generate a ticcmd.  Choose a new weapon.
@@ -533,6 +553,9 @@ void G_BuildTiccmd (ticcmd_t* cmd, int maketic)
     if (gamestate == GS_LEVEL && next_weapon != 0)
     {
         i = G_NextWeapon(next_weapon);
+#if DOOM_EP0172_USB_TEST
+        printf("INPUT weapon=%d target=%d\n", players[consoleplayer].readyweapon, i);
+#endif
         cmd->buttons |= BT_CHANGE;
         cmd->buttons |= i << BT_WEAPONSHIFT;
     }
@@ -1796,7 +1819,10 @@ void G_DoLoadGame (void) {
     P_UnArchiveSpecials ();
  
     if (!P_ReadSaveGameEOF())
-	I_Error ("Bad savegame");
+        I_Error ("Bad savegame");
+#if DOOM_EP0172_USB_TEST
+    printf("LOADED slot=%d E%dM%d ticks=%d hp=%d\n", g_load_slot+1, gameepisode, gamemap, leveltime, players[consoleplayer].health);
+#endif
 
 #if !NO_FILE_ACCESS
     fclose(save_stream);
@@ -1813,7 +1839,7 @@ void G_DoLoadGame (void) {
 }
  
 
-#if PICO_ON_DEVICE
+#if PICO_ON_DEVICE && !DOOM_EP0172_PICO2
 static boolean save_game_clear(int key) {
     if (key == key_menu_confirm) {
         uint32_t size;
@@ -1882,6 +1908,11 @@ void G_DoSaveGame (void)
 
     savegame_error = false;
 
+#if DOOM_EP0172_PICO2
+    // Saving is queued. Label the actual serialized tick, even across a second boundary.
+    M_snprintf(savedescription, SAVESTRINGSIZE, "SLOT %d  E%dM%d  %02d:%02d",
+               savegameslot + 1, gameepisode, gamemap, leveltime / TICRATE / 60, leveltime / TICRATE % 60);
+#endif
     P_WriteSaveGameHeader(savedescription);
 
     xprintf("PL AT %08x\n", (sg_bo->cur - save_buffer) * 8 + sg_bo->bits);
@@ -1897,14 +1928,19 @@ void G_DoSaveGame (void)
 
     boolean resume = true;
 #if SAVE_COMPRESSED
-    if (bo.bits) th_write_bits(&bo, 0, 8-bo.bits);
+    if (bo.bits && bo.cur < bo.end) th_write_bits(&bo, 0, 8-bo.bits);
 #if !NO_FILE_ACCESS
     fwrite(save_buffer, 1, bo.cur - save_buffer, save_stream);
 #endif
     printf("SAVE GAME SIZE %d\n", (int)(bo.cur - save_buffer));
 #if PICO_ON_DEVICE
-    if (!P_SaveGameWriteFlashSlot(savegameslot, save_buffer, (int)(bo.cur - save_buffer), save_buffer - 4096)) {
+    if (bo.cur == bo.end || !P_SaveGameWriteFlashSlot(savegameslot, save_buffer,
+                                                      (int)(bo.cur - save_buffer), save_buffer - 4096)) {
+#if DOOM_EP0172_PICO2
+        M_StartMessage("SAVE FAILED\n\nPRESS A BUTTON", NULL, false);
+#else
         M_StartMessage("There was not enough space to save the game.\nWould you like to clear this slot and\n try saving again in a different slot?\n\npress y or n.",save_game_clear,true);
+#endif
         resume = false;
     }
 #endif
@@ -1950,6 +1986,9 @@ void G_DoSaveGame (void)
     gameaction = ga_nothing;
     if (resume) {
         players[consoleplayer].message = DEH_String(GGSAVED);
+#if DOOM_EP0172_USB_TEST
+        printf("SAVED slot=%d E%dM%d ticks=%d hp=%d\n", savegameslot+1, gameepisode, gamemap, leveltime, players[consoleplayer].health);
+#endif
     }
 
 #if !NO_RDRAW

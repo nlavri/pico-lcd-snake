@@ -765,6 +765,9 @@ void ST_drawWidgets(boolean refresh)
 {
     int		i;
 
+#if DOOM_EP0172_HIRES
+    unsigned first_widget = vpatchlist->header.size;
+#endif
     // used by w_arms[] widgets
     st_armson = st_statusbaron && !deathmatch;
 
@@ -801,6 +804,12 @@ void ST_drawWidgets(boolean refresh)
 	STlib_updateMultIcon(&w_keyboxes[i], refresh);
 
     STlib_updateNum(&w_frags, refresh);
+#if DOOM_EP0172_HIRES
+    for (unsigned j = first_widget; j < vpatchlist->header.size; ++j) {
+        vpatchlist[j].entry.x += (SCREENWIDTH - 320) / 2;
+        vpatchlist[j].entry.y += SCREENHEIGHT - 200;
+    }
+#endif
 
 }
 

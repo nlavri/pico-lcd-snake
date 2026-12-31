@@ -478,8 +478,7 @@ static inline void th_bit_output_init(th_bit_output *bo, uint8_t *buffer, uint s
 }
 
 static inline void th_flush_bytes(th_bit_output *bo) {
-    if (bo->cur == bo->end) return;
-    while (bo->bits >= 8) {
+    while (bo->bits >= 8 && bo->cur < bo->end) {
         assert(bo->cur < bo->end);
         *bo->cur++ = bo->accum;
         bo->accum >>= 8;
@@ -488,6 +487,7 @@ static inline void th_flush_bytes(th_bit_output *bo) {
 }
 
 static inline void th_write_bits(th_bit_output *bo, uint bits, uint n) {
+    if (bo->cur == bo->end) return;
     assert(bo->bits + n <= 32);
     assert(bits < (1u << n));
     bo->accum |= bits << bo->bits;

@@ -29,6 +29,13 @@
 // maximum size of a savegame description
 
 #define SAVESTRINGSIZE 24
+#if DOOM_EP0172_PICO2
+#define SAVE_SLOT_COUNT 5
+void P_LoadDisplaySettings(void);
+boolean P_SaveDisplaySettings(void);
+#else
+#define SAVE_SLOT_COUNT 6
+#endif
 
 // temporary filename to use while saving.
 

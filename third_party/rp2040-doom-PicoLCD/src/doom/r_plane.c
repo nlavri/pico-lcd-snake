@@ -99,6 +99,8 @@ fixed_t yslope[MAIN_VIEWHEIGHT];
 #endif
 #if !FIXED_SCREENWIDTH
 fixed_t _distscale[SCREENWIDTH];
+#elif DOOM_EP0172_HIRES
+#include "ep0172_distances.inc"
 #else
 static_assert(SCREENWIDTH == 320, "");
 #define DC(x) ((((x)>>16)==1)?(x)&0xffffu:0xffffffff)

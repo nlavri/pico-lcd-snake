@@ -69,6 +69,9 @@ void G_WorldDone (void);
 
 void G_BuildTiccmd (ticcmd_t *cmd, int maketic); 
 
+#if DOOM_EP0172_PICO2
+void G_QueueBoardAction(boolean cycle_weapon);
+#endif
 void G_Ticker (void);
 boolean G_Responder (event_t*	ev);
 

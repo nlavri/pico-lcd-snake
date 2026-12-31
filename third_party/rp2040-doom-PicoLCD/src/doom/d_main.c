@@ -513,6 +513,9 @@ void D_RunFrame()
 
     TryRunTics (); // will run at least one tic
     EP0172_FRAME_STAGE(24);
+#if DOOM_EP0172_PICO2
+    M_FlushDisplaySettings();
+#endif
 
     S_UpdateSounds (players[consoleplayer].mo);// move positional sounds
     EP0172_FRAME_STAGE(25);
@@ -592,6 +595,10 @@ void D_DoomLoop (void)
     EP0172_BOOT_STAGE(20);
 
     D_StartGameLoop();
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_HIRES
+    printf("VIDEO boot gamma=%d smooth=%d zone=%u free=%d\n",
+           usegamma, ep0172_smooth, Z_ZoneSize(), Z_FreeMemory());
+#endif
     EP0172_BOOT_STAGE(21);
 
     if (testcontrols)
@@ -2184,6 +2191,12 @@ void D_DoomMain (void)
     {
 #if DOOM_EP0172_AUTOSTART
         G_InitNew (sk_medium, 1, 1);
+#if DOOM_EP0172_PICO2
+        // G_PlayerReborn clears P_SetupLevel's initial viewz marker. Restore
+        // it so P_Ticker sets eye height once before the boot menu pauses play.
+        players[consoleplayer].viewz = 1;
+        M_StartControlPanel();
+#endif
 #else
 	if (autostart || netgame)
 	    G_InitNew (startskill, startepisode, startmap);

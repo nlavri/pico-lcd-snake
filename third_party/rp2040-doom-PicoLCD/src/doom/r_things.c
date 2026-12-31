@@ -49,11 +49,14 @@ int no_draw_psprites;
 
 #include "picodoom.h"
 #include "v_patch.h"
+#if DOOM_EP0172_HIRES
+#include "../pico/ep0172/weapon_scale.h"
+#endif
 #endif
 
 
 #define MINZ                (FRACUNIT*4)
-#define BASEYCENTER            (SCREENHEIGHT/2)
+#define BASEYCENTER            100  // weapon coordinates use the original 320x200 canvas
 
 //void R_DrawColumn (void);
 //void R_DrawFuzzColumn (void);
@@ -436,7 +439,7 @@ void R_DrawMaskedColumn(maskedcolumn_t column) {
         assert(column.col >=0 && column.col < patch_width(patch));
         dc_source = column;
 #define MAX_SEGS 64
-        uint8_t ysegs[MAX_SEGS*3];
+        pd_post_t ysegs[MAX_SEGS*3];
         int seg_count = 0;
         int height = patch_height(patch);
         if (patch_fully_opaque(patch)) {
@@ -448,6 +451,12 @@ void R_DrawMaskedColumn(maskedcolumn_t column) {
 
             yl = (topscreen + FRACUNIT - 1) >> FRACBITS;
             yh = (bottomscreen - 1) >> FRACBITS;
+#if DOOM_EP0172_HIRES
+            if (pd_flag & 2) {
+                yl = ep0172_weapon_edge(0, dc_texturemid, pspriteiscale, centery);
+                yh = ep0172_weapon_edge(height, dc_texturemid, pspriteiscale, centery) - 1;
+            }
+#endif
 
 #if !NO_MASKED_FLOOR_CLIP
             if (yh >= mfloorclip[dc_x])
@@ -513,6 +522,12 @@ void R_DrawMaskedColumn(maskedcolumn_t column) {
 
                 yl = (topscreen + FRACUNIT - 1) >> FRACBITS;
                 yh = (bottomscreen - 1) >> FRACBITS;
+#if DOOM_EP0172_HIRES
+                if (pd_flag & 2) {
+                    yl = ep0172_weapon_edge(top, dc_texturemid, pspriteiscale, centery);
+                    yh = ep0172_weapon_edge(prev, dc_texturemid, pspriteiscale, centery) - 1;
+                }
+#endif
 
     #if !NO_MASKED_FLOOR_CLIP
                 if (yh >= mfloorclip[dc_x])
@@ -853,7 +868,7 @@ void R_DrawPSprite(pspdef_t *psp) {
     flip = (boolean) spriteframe_unrotated_flipped(sprframe);
 
     // calculate edges of the shape
-    tx = psp->sx - (SCREENWIDTH / 2) * FRACUNIT;
+    tx = psp->sx - 160 * FRACUNIT;
 
     tx -= sprite_offset(lump);
     x1 = (centerxfrac + FixedMul(tx, pspritescale)) >> FRACBITS;
@@ -947,6 +962,13 @@ void R_DrawPlayerSprites(void) {
     mfloorclip = maxfloorceilingcliparray;
     mceilingclip = minfloorceilingcliparray;
 
+#if DOOM_EP0172_USB_TEST && DOOM_EP0172_NATIVE
+    if (pd_weapon_test_active()) {
+        extern void pd_draw_weapon_test(void);
+        pd_draw_weapon_test();
+        return;
+    }
+#endif
     // add all active psprites
     for (i = 0, psp = viewplayer->psprites;
          i < NUMPSPRITES;

@@ -184,7 +184,7 @@ typedef int cardinal_t;
 #endif
 typedef const char * constcharstar;
 
-#if !FLOOR_CEILING_CLIP_8BIT
+#if !FLOOR_CEILING_CLIP_8BIT || EP_RENDER_WIDTH >= 480
 #define FLOOR_CEILING_CLIP_OFFSET 0
 typedef short floor_ceiling_clip_t;
 #else

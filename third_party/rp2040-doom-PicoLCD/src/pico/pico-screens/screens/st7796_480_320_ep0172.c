@@ -2,15 +2,23 @@
 
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "hardware/spi.h"
 #include "hardware/structs/spi.h"
+#if DOOM_EP0172_SYNC_STATS
+#include "hardware/watchdog.h"
+#endif
 #include "pico/status_led.h"
 #include "pico/stdlib.h"
 
 #include "shared.h"
+#if DOOM_EP0172_HIRES
+#include "i_video.h"
+static bool frame_smooth;
+#endif
 
 #ifndef DOOM_EP0172_PANEL_RATE_CONTROL
 #define DOOM_EP0172_PANEL_RATE_CONTROL 0
@@ -20,7 +28,10 @@ enum {
     LCD_WIDTH = 480,
     LCD_HEIGHT = 320,
     DIAGNOSTIC_BORDER_HEIGHT = 10,
-#if DOOM_EP0172_NATIVE_VIEW
+#if DOOM_EP0172_FULLSCREEN
+    OUTPUT_WIDTH = LCD_WIDTH,
+    OUTPUT_HEIGHT = LCD_HEIGHT,
+#elif DOOM_EP0172_NATIVE_VIEW
     OUTPUT_WIDTH = SCREENWIDTH,
     OUTPUT_HEIGHT = SCREENHEIGHT,
 #elif DOOM_EP0172_BALANCED_VIEW
@@ -68,10 +79,60 @@ static uint8_t next_wire_line;
 static bool lcd_dma_active;
 #endif
 
+#if DOOM_EP0172_SCAN_SYNC
+#if DOOM_EP0172_HIRES
+// Hoist scale phase decisions out of the pixel loops.
+#pragma GCC push_options
+#pragma GCC optimize("O3", "unroll-loops")
+#endif
+#include "ep0172_scan.h"
+#if DOOM_EP0172_HIRES
+#pragma GCC pop_options
+#endif
+_Static_assert((int)OUTPUT_WIDTH == PANEL_COLUMNS && (int)OUTPUT_HEIGHT == PANEL_ROWS &&
+               SCREENWIDTH == SOURCE_WIDTH && SCREENHEIGHT == SOURCE_HEIGHT,
+               "Scan sync requires a matching source dimensions");
+#if DOOM_EP0172_STREAM
+#include "hardware/irq.h"
+#include "hardware/sync.h"
+#include "ep0172_stream.h"
+static uint8_t snapshot[SOURCE_WIDTH * SOURCE_HEIGHT] __attribute__((section(".panel_buffer"), aligned(4)));
+static uint16_t strips[2][EP_STRIP_COLS * PANEL_ROWS] __attribute__((section(".panel_buffer"), aligned(4)));
+static ep_stream_map_t scan_map __attribute__((section(".panel_buffer")));
+static uint16_t scan_palette[256];
+static volatile unsigned strips_left;
+static bool scan_gameplay;
+static uint32_t stream_finished;
+#else
+static panel_image_t panel_image __attribute__((section(".panel_buffer"), aligned(4)));
+#if DOOM_EP0172_FULLSCREEN
+static const uint16_t *column_list[PANEL_COLUMNS + 1] __attribute__((section(".panel_buffer")));
+static int column_dma = -1;
+#endif
+#endif
+static bool scan_enabled;
+static unsigned scan_failures;
+#if DOOM_EP0172_SYNC_STATS
+static unsigned scan_madctl, scan_colmod, last_line, last_wait, last_tx, tx_start;
+#endif
+#endif
+
 #if DOOM_EP0172_PICO2
 static void lcd_wait_for_dma(void)
 {
     if (lcd_dma_active) {
+#if DOOM_EP0172_STREAM
+        while (__atomic_load_n(&strips_left, __ATOMIC_ACQUIRE)) tight_loop_contents();
+#elif DOOM_EP0172_FULLSCREEN
+        if (column_dma >= 0) {
+            // BUSY drops between columns. Only the list's null trigger
+            // raises the quiet data channel's raw completion flag.
+            uint32_t done = 1u << lcd_dma_channel;
+            while (!(dma_hw->intr & done)) tight_loop_contents();
+            dma_hw->intr = done;
+            dma_channel_wait_for_finish_blocking((uint)column_dma);
+        }
+#endif
         dma_channel_wait_for_finish_blocking((uint)lcd_dma_channel);
         lcd_dma_active = false;
     }
@@ -82,6 +143,66 @@ static void lcd_select(bool selected)
 {
     gpio_put(LCD_CHIP_SELECT_PIN, selected ? 0 : 1);
 }
+
+#if DOOM_EP0172_SCAN_SYNC
+// SPI0 must be idle and CS high on entry. The kit returns data on SDA.
+// Release GP3 before the final command falling edge. GP4 stays input-only.
+static uint32_t panel_read(uint8_t command, unsigned bits)
+{
+    gpio_put(LCD_CLOCK_PIN, 0);
+    gpio_set_dir(LCD_CLOCK_PIN, GPIO_OUT);
+    gpio_set_function(LCD_CLOCK_PIN, GPIO_FUNC_SIO);
+    gpio_set_dir(LCD_MOSI_PIN, GPIO_OUT);
+    gpio_set_function(LCD_MOSI_PIN, GPIO_FUNC_SIO);
+    gpio_put(LCD_DATA_COMMAND_PIN, 0);
+    lcd_select(true);
+    for (unsigned mask = 0x80; mask; mask >>= 1) {
+        gpio_put(LCD_MOSI_PIN, (command & mask) != 0);
+        busy_wait_us_32(1);
+        gpio_put(LCD_CLOCK_PIN, 1);
+        busy_wait_us_32(1);
+        if (mask == 1) {
+            gpio_set_dir(LCD_MOSI_PIN, GPIO_IN);
+            gpio_put(LCD_DATA_COMMAND_PIN, 1);
+        }
+        gpio_put(LCD_CLOCK_PIN, 0);
+    }
+    uint32_t value = 0;
+    for (unsigned i = 0; i < bits; ++i) {
+        busy_wait_us_32(1);
+        value = (value << 1) | gpio_get(LCD_MOSI_PIN);
+        gpio_put(LCD_CLOCK_PIN, 1);
+        busy_wait_us_32(1);
+        gpio_put(LCD_CLOCK_PIN, 0);
+    }
+    lcd_select(false);
+    busy_wait_us_32(1);
+    gpio_set_function(LCD_MOSI_PIN, GPIO_FUNC_SPI);
+    gpio_set_function(LCD_CLOCK_PIN, GPIO_FUNC_SPI);
+    return value;
+}
+
+static void panel_wait_for_scan(void)
+{
+    if (!scan_enabled) return;
+    uint32_t start = time_us_32();
+    unsigned previous = 0xffff;
+    do {
+        unsigned line = (panel_read(0x45, 24) >> 7) & 0xffff;
+        if (panel_safe_start(previous, line)) {
+            scan_failures = 0;
+#if DOOM_EP0172_SYNC_STATS
+            last_line = line;
+            last_wait = time_us_32() - start;
+#endif
+            return;
+        }
+        previous = line;
+    } while (time_us_32() - start < 30000);
+    // Never stall the render handshake on an unsupported or stuck read bus.
+    if (++scan_failures >= 3) scan_enabled = false;
+}
+#endif
 
 static void lcd_command(uint8_t command, const uint8_t *data, size_t length)
 {
@@ -174,6 +295,9 @@ static void lcd_initialize(void)
     channel_config_set_read_increment(&lcd_dma_config, true);
     channel_config_set_write_increment(&lcd_dma_config, false);
     channel_config_set_dreq(&lcd_dma_config, spi_get_dreq(spi0, true));
+#if DOOM_EP0172_SCAN_SYNC
+    channel_config_set_high_priority(&lcd_dma_config, true);
+#endif
 #endif
 
     gpio_init(LCD_CHIP_SELECT_PIN);
@@ -202,12 +326,14 @@ static void lcd_initialize(void)
     const uint8_t inversion_control = 0x00;
     const uint8_t display_function[] = {0x80, 0x02, 0x3b};
 #if DOOM_EP0172_PANEL_RATE_CONTROL
-    // With VFP=2 and VBP=0x3b below, FRS=4, DIVA=0 and RTNA=0x10
-    // select approximately 34.5 Hz:
-    // 10^7 / ((168 + 16 + 32 * (15 - 4)) * (480 + 2 + 59)).
-    // This gives the 400x250 RGB565 transfer about 29 ms per panel scan
-    // instead of racing an uncontrolled/default refresh rate.
+#if DOOM_EP0172_FULLSCREEN
+    // Fit a full 38.9 ms transfer plus staging into two panel scans.
+    const uint8_t frame_rate_control[] = {0x60, 0x02};
+#else
+    // The test panel's live GSCAN counter wraps in about 26.55 ms at this
+    // setting. Use the actual scan position rather than a fixed delay.
     const uint8_t frame_rate_control[] = {0x40, 0x10};
+#endif
 #endif
     const uint8_t entry_mode = 0xc6;
     const uint8_t lock_1 = 0x69;
@@ -320,6 +446,44 @@ void st7796_480_320_ep0172_initScreen(void)
         PICO_COLORED_STATUS_LED_COLOR_FROM_RGB(24, 16, 0));
 #endif
     clear_display();
+#if DOOM_EP0172_SCAN_SYNC
+    // Keep the landscape clear above. Switching off MV and transposing in
+    // SRAM preserves orientation while writing in physical refresh order.
+    gpio_init(4);
+    gpio_disable_pulls(4);
+    gpio_pull_down(LCD_MOSI_PIN);
+    unsigned madctl = panel_read(0x0b, 8);
+    unsigned colmod = panel_read(0x0c, 8);
+    scan_enabled = madctl == 0x28 && colmod == 0x55;
+#if DOOM_EP0172_SYNC_STATS
+    scan_madctl = madctl;
+    scan_colmod = colmod;
+    printf("SCAN init %x/%x raw=%x\n", madctl, colmod, (unsigned)panel_read(0x45, 24));
+#endif
+    const uint8_t native_access = 0x08;
+    lcd_command(0x36, &native_access, 1);
+    lcd_set_window(OUTPUT_Y, OUTPUT_X, OUTPUT_HEIGHT, OUTPUT_WIDTH);
+#if DOOM_EP0172_STREAM
+    ep_stream_init(&scan_map);
+#elif DOOM_EP0172_FULLSCREEN
+    // One control word selects each physical scanline. Each SPI block
+    // chains back to the control channel for the next source address.
+    panel_column_list(column_list, panel_image);
+    column_dma = dma_claim_unused_channel(true);
+    dma_channel_config control = dma_channel_get_default_config((uint)column_dma);
+    channel_config_set_transfer_data_size(&control, DMA_SIZE_32);
+    channel_config_set_read_increment(&control, true);
+    channel_config_set_write_increment(&control, false);
+    channel_config_set_irq_quiet(&control, true);
+    dma_channel_configure((uint)column_dma, &control,
+        &dma_channel_hw_addr((uint)lcd_dma_channel)->al3_read_addr_trig,
+        column_list, 1, false);
+    channel_config_set_chain_to(&lcd_dma_config, (uint)column_dma);
+    channel_config_set_irq_quiet(&lcd_dma_config, true);
+    dma_channel_configure((uint)lcd_dma_channel, &lcd_dma_config,
+        &spi_get_hw(spi0)->dr, panel_image, sizeof(panel_image[0]), false);
+#endif
+#endif
 #if DOOM_EP0172_DISPLAY_SELF_TEST
     static const struct {
         uint16_t pixel;
@@ -390,7 +554,23 @@ void st7796_480_320_ep0172_handleFrameStart(uint8_t frame)
 {
     diagnostic_frame = frame;
     output_row = 0;
-#if !DOOM_EP0172_INTERLACED
+#if DOOM_EP0172_SCAN_SYNC
+    // The previous transfer ran concurrently with the two-core renderer.
+    // Only the display core ever writes this buffer, and only after drain.
+    if (data_mode) {
+        finish_pixels();
+#if DOOM_EP0172_SYNC_STATS
+#if DOOM_EP0172_STREAM
+        last_tx = stream_finished - tx_start;
+#else
+        last_tx = time_us_32() - tx_start;
+#endif
+#endif
+    }
+#if DOOM_EP0172_HIRES
+    frame_smooth = __atomic_load_n(&ep0172_smooth, __ATOMIC_RELAXED);
+#endif
+#elif !DOOM_EP0172_INTERLACED
     lcd_set_window(OUTPUT_X, OUTPUT_Y, OUTPUT_WIDTH, OUTPUT_HEIGHT);
 #endif
 }
@@ -415,9 +595,24 @@ static void scale_horizontal(const uint16_t *source)
 #endif
 }
 
+#if DOOM_EP0172_HIRES
+__attribute__((optimize("O3", "unroll-loops")))
+#endif
 void st7796_480_320_ep0172_handleScanline(uint16_t *line, int scanline)
 {
-#if DOOM_EP0172_SCANLINE_TEST
+#if DOOM_EP0172_STREAM
+    (void)line;
+    (void)scanline;
+#elif DOOM_EP0172_SCAN_SYNC
+#if DOOM_EP0172_HIRES
+    if (frame_smooth && scanline < MAIN_VIEWHEIGHT) {
+        panel_stage_smooth_line(panel_image, line, scanline);
+        return;
+    }
+#endif
+    panel_stage_line(panel_image, line, scanline);
+    return;
+#elif DOOM_EP0172_SCANLINE_TEST
     static const uint16_t bars[] = {
         0xf800, 0xffe0, 0x07e0, 0x07ff, 0x001f, 0xf81f,
     };
@@ -462,8 +657,172 @@ void st7796_480_320_ep0172_handleScanline(uint16_t *line, int scanline)
 void st7796_480_320_ep0172_handleFrameEnd(uint8_t frame)
 {
     (void)frame;
+#if DOOM_EP0172_SCAN_SYNC
+    panel_wait_for_scan();
+    lcd_begin_pixels();
+#if DOOM_EP0172_STREAM
+    __atomic_store_n(&strips_left, EP_STRIP_COUNT, __ATOMIC_RELEASE);
+    dma_channel_configure(lcd_dma_channel, &lcd_dma_config, &spi_get_hw(spi0)->dr,
+                          strips[0], sizeof(strips[0]), true);
+#elif DOOM_EP0172_FULLSCREEN
+    dma_hw->intr = 1u << lcd_dma_channel;
+    dma_channel_set_read_addr((uint)column_dma, column_list, true);
+#else
+    dma_channel_configure((uint)lcd_dma_channel, &lcd_dma_config,
+                          &spi_get_hw(spi0)->dr, panel_image, sizeof(panel_image), true);
+#endif
+    lcd_dma_active = true;
+#if DOOM_EP0172_SYNC_STATS
+    tx_start = time_us_32();
+    watchdog_update();
+    static int boot = 5;
+    if (boot > 0) {
+        printf("SCAN frame=%u line=%u wait=%u drain=%u\n", frame, last_line, last_wait, last_tx);
+        boot--;
+    }
+    static unsigned count, last_report;
+    if (++count == 64) {
+        printf("SCAN src=%ux%u id=%02x/%02x spi=%u on=%u fail=%u line=%u wait=%u drain=%u avg=%u\n", SCREENWIDTH, SCREENHEIGHT,
+               scan_madctl, scan_colmod, spi_get_baudrate(spi0), scan_enabled,
+               scan_failures, last_line, last_wait, last_tx, (tx_start - last_report) / count);
+        count = 0;
+        last_report = tx_start;
+    }
+#endif
+#else
     // handleFrameStart opens one continuous ST7796 RAM-write transaction.
     // Close it after the final scaled row so the next frame can send fresh
     // column/row/window commands and begin its own pixel stream.
     finish_pixels();
+#endif
 }
+
+#if DOOM_EP0172_384
+__attribute__((optimize("O3", "unroll-loops")))
+void ep0172_stage_scene(const uint8_t *src, const uint16_t *palette, unsigned rows)
+{
+    for (unsigned y = 0; y < rows; y += 3) {
+        panel_stage_indexed(panel_image, src + y * SOURCE_WIDTH, palette, y, frame_smooth);
+    }
+}
+
+// The previous RGB565 image is already in panel order. Slide each column
+// down in place and reveal the new indexed frame above it. Only core 1
+// touches this surface, and each step waits for the previous DMA to finish.
+void ep0172_melt(const uint8_t *incoming, const uint16_t *palette, uint8_t frame)
+{
+    // Reuse idle boot scratch for the per-column delays. A local generator
+    // keeps this visual effect independent of game simulation randomness.
+    uint32_t seed = frame + 1u;
+    int delay = 3;
+    for (unsigned x = 0; x < SOURCE_WIDTH; ++x) {
+        seed = seed * 1664525u + 1013904223u;
+        delay += (int)((seed >> 16) % 3) - 1;
+        delay = delay < 0 ? 0 : delay > 6 ? 6 : delay;
+        scaled_line[x] = delay;
+    }
+    for (int step = 1; step <= 20; ++step) {
+        st7796_480_320_ep0172_handleFrameStart(frame);
+        for (unsigned x = 0; x < SOURCE_WIDTH; ++x) {
+            int age = step - scaled_line[x];
+            if (age <= 0 || age > 14) continue;
+            unsigned begin = (age - 1) * 24;
+            unsigned end = age == 14 ? PANEL_ROWS : begin + 24;
+            uint16_t *column = panel_image[x];
+            memmove(column + end, column + begin, (PANEL_ROWS - end) * sizeof(*column));
+            for (unsigned y = begin; y < end; ++y) {
+                unsigned row = (2 * y + 1) * SOURCE_HEIGHT / (2 * PANEL_ROWS);
+                column[y] = __builtin_bswap16(palette[incoming[row * SOURCE_WIDTH + x]]);
+            }
+        }
+        st7796_480_320_ep0172_handleFrameEnd(frame);
+    }
+}
+#endif
+
+#if DOOM_EP0172_STREAM
+_Static_assert(EP_STRIP_COLS * EP_STRIP_COUNT == PANEL_COLUMNS, "incomplete DMA strip");
+static void __attribute__((optimize("O3"))) prepare_strip(unsigned strip)
+{
+    ep_stream_strip(strips[strip & 1], &scan_map, snapshot, scan_palette,
+                    strip, scan_gameplay, frame_smooth);
+    __dmb();
+}
+
+// Core 1 interrupts its rendering work only to refill a retired strip.
+// Restart SPI first so conversion overlaps the next transfer. Only this
+// channel uses DMA_IRQ_1. It is installed after the boot clear has finished.
+static void stream_irq(void)
+{
+    dma_channel_acknowledge_irq1(lcd_dma_channel);
+    unsigned left = strips_left - 1;
+    if (left) {
+        unsigned next = EP_STRIP_COUNT - left;
+        dma_channel_set_read_addr(lcd_dma_channel, strips[next & 1], true);
+        if (left > 1) prepare_strip(next + 1);
+    } else {
+        stream_finished = time_us_32();
+    }
+    __atomic_store_n(&strips_left, left, __ATOMIC_RELEASE);
+}
+
+void ep0172_stream_wait(void)
+{
+    while (__atomic_load_n(&strips_left, __ATOMIC_ACQUIRE)) tight_loop_contents();
+}
+
+uint8_t *ep0172_stream_begin(void)
+{
+    static bool installed;
+    st7796_480_320_ep0172_handleFrameStart(0);
+    if (!installed) {
+        dma_channel_acknowledge_irq1(lcd_dma_channel);
+        irq_set_exclusive_handler(DMA_IRQ_1, stream_irq);
+        dma_channel_set_irq1_enabled(lcd_dma_channel, true);
+        irq_set_enabled(DMA_IRQ_1, true);
+        installed = true;
+    }
+    return snapshot;
+}
+
+void ep0172_stream_launch(const uint16_t *palette, bool gameplay, uint8_t frame)
+{
+    scan_gameplay = gameplay;
+    memcpy(scan_palette, palette, sizeof(scan_palette));
+    prepare_strip(0);
+    prepare_strip(1);
+    st7796_480_320_ep0172_handleFrameEnd(frame);
+}
+
+void ep0172_stream_melt(uint8_t *incoming, const uint16_t *palette, bool gameplay, uint8_t frame)
+{
+#if DOOM_EP0172_NATIVE
+    ep0172_stream_wait();
+    if (scan_gameplay) ep_stream_expand_hud(snapshot, &scan_map);
+    if (gameplay) ep_stream_expand_hud(incoming, &scan_map);
+#else
+    (void)gameplay;
+#endif
+    uint32_t seed = frame + 1;
+    int delay = 3;
+    for (unsigned x = 0; x < SOURCE_WIDTH; ++x) {
+        seed = seed * 1664525u + 1013904223u;
+        delay += (int)((seed >> 16) % 3) - 1;
+        scaled_line[x] = delay = delay < 0 ? 0 : delay > 6 ? 6 : delay;
+    }
+    for (int step = 1; step <= 20; ++step) {
+        ep0172_stream_begin();
+        for (unsigned x = 0; x < SOURCE_WIDTH; ++x) {
+            int age = step - scaled_line[x];
+            if (age <= 0 || age > 14) continue;
+            unsigned begin = (age - 1) * SOURCE_HEIGHT / 14;
+            unsigned end = age * SOURCE_HEIGHT / 14;
+            for (int y = SOURCE_HEIGHT - 1; y >= (int)end; --y)
+                snapshot[y * SOURCE_WIDTH + x] = snapshot[(y - end + begin) * SOURCE_WIDTH + x];
+            for (unsigned y = begin; y < end; ++y)
+                snapshot[y * SOURCE_WIDTH + x] = incoming[y * SOURCE_WIDTH + x];
+        }
+        ep0172_stream_launch(palette, false, frame);
+    }
+}
+#endif
