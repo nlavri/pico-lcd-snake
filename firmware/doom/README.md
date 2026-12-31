@@ -45,6 +45,12 @@ Open **Options** from the main menu. During play, press BTN1 and BTN2
 together and release them first. Select a row with the joystick and
 use left/right or BTN1 to change its value. BTN2 goes back.
 
+On the native and streaming Pico 2 W builds, an idle menu switches to
+dim moving stars after 30 seconds. This covers the HUD and menu to reduce
+static image retention. The backlight stays on. Move the joystick or press
+either button to wake, then release all controls before navigating. The
+screensaver never starts during gameplay with the menu closed.
+
 - **Gamma** starts at **1**. Choose **Off** for the original palette
   brightness or **2–4** to lift shadows further. Black stays black.
 - **Textures** defaults to **Filtered**. Four cached sets of 32×32 and

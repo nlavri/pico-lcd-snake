@@ -61,6 +61,9 @@
 #include "pico-screens/screen.h"
 #if DOOM_EP0172_PICO2
 #include "ep0172/color.h"
+#if DOOM_EP0172_STREAM
+#include "ep0172/screensaver.h"
+#endif
 #if DOOM_EP0172_CANVAS
 #include "pico-screens/screens/st7796_480_320_ep0172.h"
 #endif
@@ -956,6 +959,15 @@ void fill_scanlines() {
     // indexed canvas. DMA uses a separate snapshot or RGB565 image.
     new_frame_stuff();
 #if DOOM_EP0172_STREAM
+    if (I_MenuScreensaverActive()) {
+        static const uint16_t stars[256] = {0, 0x10a4, 0x21a8, 0x4af0};
+        ep0172_transition = false;
+        uint8_t *idle = ep0172_stream_begin();
+        ep0172_saver_draw(idle, SCREENWIDTH, SCREENHEIGHT, to_ms_since_boot(get_absolute_time()));
+        ep0172_stream_launch(stars, false, frame);
+        sem_release(&display_frame_freed);
+        return;
+    }
     bool gameplay = display_video_type == VIDEO_TYPE_DOUBLE;
     if (ep0172_transition) {
         ep0172_transition = false;

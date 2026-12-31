@@ -29,6 +29,9 @@
 #include "i_input.h"
 #if DOOM_EP0172_PICO2
 #include "ep0172/buttons.h"
+#if DOOM_EP0172_STREAM
+#include "ep0172/screensaver.h"
+#endif
 #if DOOM_EP0172_USB_TEST
 #include "doom/m_menu.h"
 #include "picodoom.h"
@@ -619,6 +622,16 @@ static void board_input_update_key(board_key_t *key, bool observed, uint32_t now
     }
 }
 
+#if DOOM_EP0172_STREAM
+// Only the active flag crosses to the display core.
+static bool saver_visible;
+
+boolean I_MenuScreensaverActive(void)
+{
+    return __atomic_load_n(&saver_visible, __ATOMIC_RELAXED);
+}
+#endif
+
 static void board_input_poll(void)
 {
 #if DOOM_BOARD_ANALOG_JOYSTICK
@@ -669,6 +682,28 @@ static void board_input_poll(void)
     b |= test_btn2;
     int sc = code == 'a' ? SDL_SCANCODE_RETURN : code == 'b' ? SDL_SCANCODE_ESCAPE :
              code == 'u' ? SDL_SCANCODE_UP : code == 'd' ? SDL_SCANCODE_DOWN : 0;
+#endif
+    const uint32_t now = time_us_32();
+#if DOOM_EP0172_STREAM
+    static ep0172_saver_t saver;
+    bool activity = up || down || left || right || click || a || b;
+    bool eligible = menuactive;
+#if DOOM_EP0172_USB_TEST
+    activity |= sc || test_forward || test_turn;
+#if DOOM_EP0172_NATIVE
+    if (code == 'W' || pd_weapon_test_active()) eligible = false;
+#endif
+#endif
+    bool consume = ep0172_saver_update(&saver, eligible, activity, now);
+    if (saver.active != I_MenuScreensaverActive()) {
+        __atomic_store_n(&saver_visible, saver.active, __ATOMIC_RELAXED);
+#if DOOM_EP0172_SYNC_STATS
+        printf("SAVER active=%d idle_ms=%u\n", saver.active, (unsigned)(now - saver.idle_since) / 1000);
+#endif
+    }
+    if (consume) return;
+#endif
+#if DOOM_EP0172_USB_TEST
     if (sc) {
         pico_key_down(sc, 0, 0);
         pico_key_up(sc, 0, 0);
@@ -681,7 +716,6 @@ static void board_input_poll(void)
     if (menu || (was_in_menu && !menuactive)) chord = true;
     if (!a && !b) chord = false;
     was_in_menu = menuactive;
-    const uint32_t now = time_us_32();
 #if DOOM_EP0172_PICO2
     static ep0172_button_t btn2;
     ep0172_action_t action = ep0172_button_update(&btn2, b, menuactive || chord, now);

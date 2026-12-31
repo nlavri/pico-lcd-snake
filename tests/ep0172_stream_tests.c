@@ -1,10 +1,52 @@
 #include <assert.h>
 #include <string.h>
+#include "../third_party/rp2040-doom-PicoLCD/src/pico/ep0172/screensaver.h"
 #include "../third_party/rp2040-doom-PicoLCD/src/pico/ep0172/flat_filter.h"
 #include "../third_party/rp2040-doom-PicoLCD/src/pico/pico-screens/screens/ep0172_stream.h"
 
 static uint8_t src[SOURCE_WIDTH * SOURCE_HEIGHT];
 static uint16_t palette[256];
+
+static void test_screensaver(void)
+{
+    ep0172_saver_t s = {0};
+    uint32_t now = UINT32_MAX - 10000000u;
+    assert(!ep0172_saver_update(&s, false, false, now));
+    assert(!ep0172_saver_update(&s, true, false, now));
+    // Crossing the 32-bit microsecond wrap must not shorten the timeout.
+    now += 29999999u;
+    assert(!ep0172_saver_update(&s, true, false, now) && !s.active);
+    assert(!ep0172_saver_update(&s, true, true, now) && !s.active);
+    now += 29999999u;
+    assert(!ep0172_saver_update(&s, true, false, now) && !s.active);
+    assert(!ep0172_saver_update(&s, true, false, ++now) && s.active);
+    assert(ep0172_saver_update(&s, true, true, ++now) && !s.active);
+    now += 1000000u;
+    assert(ep0172_saver_update(&s, true, true, now));
+    assert(!ep0172_saver_update(&s, true, false, ++now));
+    assert(!ep0172_saver_update(&s, true, true, ++now));
+    now += 30000000u;
+    assert(!ep0172_saver_update(&s, true, false, now) && s.active);
+    assert(!ep0172_saver_update(&s, false, false, ++now) && !s.active);
+    now += 90000000u;
+    assert(!ep0172_saver_update(&s, false, false, now) && !s.active);
+    assert(!ep0172_saver_update(&s, true, false, ++now) && !s.active);
+
+    // Every previous menu and HUD pixel must be replaced, including the
+    // bottom rows which normally go through the status bar scaler.
+    memset(src, 255, sizeof(src));
+    ep0172_saver_draw(src, SOURCE_WIDTH, SOURCE_HEIGHT, 0);
+    uint8_t first[sizeof(src)];
+    memcpy(first, src, sizeof(src));
+    ep0172_saver_draw(src, SOURCE_WIDTH, SOURCE_HEIGHT, 2000);
+    unsigned stars = 0;
+    for (unsigned i = 0; i < sizeof(src); ++i) {
+        assert(first[i] <= 3 && src[i] <= 3);
+        if (src[i]) ++stars;
+    }
+    assert(stars >= 75 && stars <= 107);
+    assert(memcmp(first, src, sizeof(src)) != 0);
+}
 
 static void test_textures(void)
 {
@@ -56,6 +98,7 @@ static uint16_t sample(unsigned x, unsigned y, bool game, bool smooth)
 
 int main(void)
 {
+    test_screensaver();
     test_textures();
     ep_stream_map_t map;
     ep_stream_init(&map);
